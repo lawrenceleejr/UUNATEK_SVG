@@ -1,0 +1,542 @@
+/**
+ * App state and actions: document → job pipeline, connection, plotting,
+ * pause/resume with persistent checkpoints.
+ */
+import type { Pt } from "../core/geom";
+import {
+  buildJob,
+  cmdIndexAtTime,
+  drawingPoint,
+  mapBack,
+  positionAtTime,
+  progressAt,
+  remainderFrom,
+  timeAt,
+  type Job,
+} from "../core/job";
+import { layout, PAGE_SIZES, type LayoutSettings } from "../core/layout";
+import { DEFAULT_MACHINE, DEFAULT_MOTION, type MachineConfig, type MotionSettings } from "../core/machine";
+import { listGroups, orderStrokes, type GroupBy } from "../core/optimize";
+import { importSvg, type Drawing } from "../core/svg/import";
+import { Plotter } from "../device/plotter";
+import { SimTransport } from "../device/sim";
+import type { Transport } from "../device/transport";
+import { KNOWN_USB_IDS, WebSerialTransport, webSerialSupported } from "../device/webserial";
+import { hash, idbDel, idbGet, idbSet, loadJSON, saveJSON } from "./storage";
+
+export interface Options {
+  pageName: string;
+  landscape: boolean;
+  groupBy: "auto" | GroupBy;
+  reorder: boolean;
+  reverse: boolean;
+  pauseBetweenGroups: boolean;
+  showTravel: boolean;
+  tolerance: number;
+  disabledGroups: string[];
+  simSpeed: number;
+}
+
+export const DEFAULT_LAYOUT: LayoutSettings = {
+  pageW: 210,
+  pageH: 297,
+  margin: 15,
+  fit: "original",
+  scale: 1,
+  rotate: 0,
+  offsetX: 0,
+  offsetY: 0,
+  clip: true,
+};
+
+export const DEFAULT_OPTIONS: Options = {
+  pageName: "A4",
+  landscape: false,
+  groupBy: "auto",
+  reorder: true,
+  reverse: true,
+  pauseBetweenGroups: true,
+  showTravel: true,
+  tolerance: 0.02,
+  disabledGroups: [],
+  simSpeed: 8,
+};
+
+export interface Checkpoint {
+  key: string;
+  name: string;
+  stroke: number;
+  s: number;
+  pos: Pt;
+  when: number;
+  layout: LayoutSettings;
+  motion: MotionSettings;
+  opts: Options;
+}
+
+type RunState = "idle" | "plotting" | "pausing" | "paused" | "penchange" | "error";
+type ConnState = "disconnected" | "connecting" | "ready" | "error";
+
+export class Session {
+  // ---- settings (persisted) ----
+  layout = $state<LayoutSettings>(loadJSON("idraw.layout", DEFAULT_LAYOUT));
+  motion = $state<MotionSettings>(loadJSON("idraw.motion", DEFAULT_MOTION));
+  machine = $state<MachineConfig>(loadJSON("idraw.machine", DEFAULT_MACHINE));
+  opts = $state<Options>(loadJSON("idraw.options", DEFAULT_OPTIONS));
+
+  // ---- document ----
+  doc = $state.raw<{ name: string; text: string } | null>(null);
+
+  imported = $derived.by((): { drawing: Drawing | null; error: string } => {
+    if (!this.doc) return { drawing: null, error: "" };
+    try {
+      return { drawing: importSvg(this.doc.text, { tolerance: this.opts.tolerance }), error: "" };
+    } catch (e) {
+      return { drawing: null, error: e instanceof Error ? e.message : String(e) };
+    }
+  });
+
+  groupBy = $derived.by((): GroupBy => {
+    const g = this.opts.groupBy;
+    if (g !== "auto") return g;
+    const d = this.imported.drawing;
+    if (d && d.layers.length > 1) return "layer";
+    if (d && d.colors.length > 1) return "color";
+    return "none";
+  });
+
+  groups = $derived.by(() => {
+    const d = this.imported.drawing;
+    if (!d) return [] as { key: string; count: number; color: string }[];
+    const keys = listGroups(d.strokes, this.groupBy);
+    return keys.map((key) => {
+      const members = d.strokes.filter((s) =>
+        this.groupBy === "layer" ? s.layer === key : this.groupBy === "color" ? s.color === key : true,
+      );
+      return { key, count: members.length, color: members[0]?.color ?? "" };
+    });
+  });
+
+  laidOut = $derived.by(() => {
+    const d = this.imported.drawing;
+    if (!d) return null;
+    return layout(d.strokes, d.widthMm, d.heightMm, this.layout);
+  });
+
+  job = $derived.by((): Job | null => {
+    const L = this.laidOut;
+    if (!L) return null;
+    const home = { x: 0, y: 0 };
+    const disabled = new Set(this.opts.disabledGroups);
+    const groups = this.groups.map((g) => g.key).filter((k) => !disabled.has(k));
+    const ord = orderStrokes(L.strokes, home, {
+      reorder: this.opts.reorder,
+      allowReverse: this.opts.reverse,
+      groupBy: this.groupBy,
+      groups,
+    });
+    return buildJob(ord, $state.snapshot(this.machine), $state.snapshot(this.motion), {
+      start: home,
+      home,
+      pauseBetweenGroups: this.opts.pauseBetweenGroups,
+      groupLabel: (k) => this.groupLabel(k),
+    });
+  });
+
+  /** Key identifying document + plan-affecting settings, for checkpoints. */
+  planKey = $derived.by(() =>
+    this.doc
+      ? hash(this.doc.text + JSON.stringify([this.layout, this.motion, this.opts.groupBy, this.opts.reorder, this.opts.reverse, this.opts.disabledGroups, this.opts.tolerance]))
+      : "",
+  );
+
+  // ---- connection ----
+  conn = $state<{ state: ConnState; label: string; firmware: string; error: string; kind: "" | "webserial" | "sim" }>({
+    state: "disconnected",
+    label: "",
+    firmware: "",
+    error: "",
+    kind: "",
+  });
+  plotter: Plotter | null = null;
+  readonly serialSupported = webSerialSupported();
+
+  // ---- plotting ----
+  run = $state<{ state: RunState; message: string }>({ state: "idle", message: "" });
+  /** Drawing progress during/after a plot (in `job` stroke indices). */
+  plotProgress = $state<{ stroke: number; s: number }>({ stroke: 0, s: 0 });
+  plotPen = $state<Pt | null>(null);
+  plotPenDown = $state(false);
+  /** Timeline position (seconds into `job`). */
+  playhead = $state(0);
+  checkpoint = $state.raw<Checkpoint | null>(null);
+  /** Job being plotted (frozen while running). */
+  activeJob = $state.raw<Job | null>(null);
+  machineBusy = $state(false);
+
+  private pauseRequested = false;
+  private penChangeResolve: ((go: boolean) => void) | null = null;
+  private lastSave = 0;
+
+  // ---- derived view state ----
+  plotting = $derived(this.run.state === "plotting" || this.run.state === "pausing" || this.run.state === "penchange");
+  /** Lock settings that change the plan while a plot is running or paused mid-way. */
+  locked = $derived(this.plotting || this.run.state === "paused");
+
+  viewJob = $derived(this.locked && this.activeJob ? this.activeJob : this.job);
+
+  viewProgress = $derived.by(() => {
+    const j = this.viewJob;
+    if (!j) return { stroke: 0, s: 0 };
+    if (this.locked) return this.plotProgress;
+    return progressAt(j, cmdIndexAtTime(j, this.playhead));
+  });
+
+  viewPen = $derived.by((): { pt: Pt | null; down: boolean } => {
+    const j = this.viewJob;
+    if (this.locked) return { pt: this.plotPen, down: this.plotPenDown };
+    if (!j) return { pt: this.plotter ? this.plotter.pos : null, down: false };
+    const p = positionAtTime(j, this.playhead);
+    return { pt: p.pt, down: p.down };
+  });
+
+  groupLabel(k: string): string {
+    if (this.groupBy === "color") return k || "no colour";
+    if (this.groupBy === "layer") return k || "(no layer)";
+    return k || "all";
+  }
+
+  // ---------------------------------------------------------------- lifecycle
+  async restore() {
+    const d = await idbGet<{ name: string; text: string }>("doc");
+    if (d) this.doc = d;
+    const cp = await idbGet<Checkpoint>("checkpoint");
+    if (cp && d && cp.name === d.name) {
+      // Restore the settings the plot was planned with, so the plan is identical.
+      this.layout = { ...DEFAULT_LAYOUT, ...cp.layout };
+      this.motion = { ...DEFAULT_MOTION, ...cp.motion };
+      this.opts = { ...DEFAULT_OPTIONS, ...cp.opts };
+      this.checkpoint = cp;
+    }
+    if (this.serialSupported) {
+      navigator.serial.addEventListener("connect", (e) => {
+        if (this.conn.state !== "ready" && this.conn.state !== "connecting") void this.connectPort(e.target as SerialPort);
+      });
+      navigator.serial.addEventListener("disconnect", (e) => {
+        const t = this.plotter?.transport;
+        if (t instanceof WebSerialTransport && t.port === e.target) this.onLost();
+      });
+      const ports = await navigator.serial.getPorts();
+      if (ports.length) void this.connectPort(ports[0]);
+    }
+  }
+
+  persist() {
+    saveJSON("idraw.layout", $state.snapshot(this.layout));
+    saveJSON("idraw.motion", $state.snapshot(this.motion));
+    saveJSON("idraw.machine", $state.snapshot(this.machine));
+    saveJSON("idraw.options", $state.snapshot(this.opts));
+  }
+
+  // ---------------------------------------------------------------- document
+  async openText(name: string, text: string) {
+    if (this.locked) return;
+    this.doc = { name, text };
+    this.opts.disabledGroups = [];
+    this.playhead = 0;
+    this.plotProgress = { stroke: 0, s: 0 };
+    await idbSet("doc", { name, text });
+  }
+
+  setPage(name: string) {
+    this.opts.pageName = name;
+    const sz = PAGE_SIZES[name];
+    if (sz) this.applyPageSize(sz);
+  }
+
+  setLandscape(v: boolean) {
+    this.opts.landscape = v;
+    const sz = PAGE_SIZES[this.opts.pageName];
+    if (sz) this.applyPageSize(sz);
+    else [this.layout.pageW, this.layout.pageH] = [this.layout.pageH, this.layout.pageW];
+  }
+
+  private applyPageSize([w, h]: [number, number]) {
+    const [a, b] = this.opts.landscape ? [h, w] : [w, h];
+    this.layout.pageW = a;
+    this.layout.pageH = b;
+  }
+
+  toggleGroup(key: string, on: boolean) {
+    const set = new Set(this.opts.disabledGroups);
+    if (on) set.delete(key);
+    else set.add(key);
+    this.opts.disabledGroups = [...set];
+  }
+
+  // ---------------------------------------------------------------- connection
+  async choosePort(showAll = false) {
+    if (!this.serialSupported) return;
+    try {
+      const port = await navigator.serial.requestPort(
+        showAll ? {} : { filters: KNOWN_USB_IDS.map(({ usbVendorId, usbProductId }) => (usbProductId == null ? { usbVendorId } : { usbVendorId, usbProductId })) },
+      );
+      await this.connectPort(port);
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "NotFoundError") return; // chooser cancelled
+      this.conn = { ...this.conn, state: "error", error: msg(e) };
+    }
+  }
+
+  async connectPort(port: SerialPort) {
+    await this.connect(new WebSerialTransport(port));
+  }
+
+  async connectSim() {
+    await this.connect(new SimTransport({ speed: this.opts.simSpeed }));
+  }
+
+  private async connect(t: Transport) {
+    await this.disconnect();
+    this.conn = { state: "connecting", label: t.label, firmware: "", error: "", kind: t.kind };
+    try {
+      await t.open();
+      t.onDisconnect = () => this.onLost();
+      const p = new Plotter(t, $state.snapshot(this.machine));
+      await p.init();
+      this.plotter = p;
+      this.conn = { state: "ready", label: t.label, firmware: p.firmware, error: "", kind: t.kind };
+    } catch (e) {
+      try {
+        await t.close();
+      } catch {
+        /* ignore */
+      }
+      this.plotter = null;
+      const hint =
+        t.kind === "webserial"
+          ? " No EBB reply. Check that this is the plotter's port and that it is powered on (the USB cable alone may not power the motors)."
+          : "";
+      this.conn = { state: "error", label: t.label, firmware: "", error: msg(e) + hint, kind: t.kind };
+    }
+  }
+
+  async disconnect() {
+    const p = this.plotter;
+    this.plotter = null;
+    if (p) {
+      try {
+        await p.close();
+      } catch {
+        /* ignore */
+      }
+    }
+    this.conn = { state: "disconnected", label: "", firmware: "", error: "", kind: "" };
+  }
+
+  private onLost() {
+    this.plotter = null;
+    this.conn = { ...this.conn, state: "disconnected", error: "Plotter disconnected." };
+    // A running plot will end with an error result and save its checkpoint.
+  }
+
+  // ---------------------------------------------------------------- manual control
+  private async withMachine(fn: (p: Plotter) => Promise<void>) {
+    const p = this.plotter;
+    if (!p || this.plotting || this.machineBusy) return;
+    this.machineBusy = true;
+    try {
+      p.machine = $state.snapshot(this.machine);
+      await fn(p);
+    } catch (e) {
+      this.conn = { ...this.conn, error: msg(e) };
+    } finally {
+      this.machineBusy = false;
+    }
+  }
+
+  pen = (up: boolean) => this.withMachine((p) => p.pen(up));
+  testPen = (up: boolean) => this.withMachine((p) => p.previewPenHeight(up));
+  jog = (dx: number, dy: number) => this.withMachine((p) => p.jog(dx, dy, $state.snapshot(this.motion)));
+  goHome = () => this.withMachine((p) => p.moveTo({ x: 0, y: 0 }, $state.snapshot(this.motion)));
+  release = () => this.withMachine((p) => p.release());
+  setHomeHere = () => this.withMachine((p) => p.engage());
+
+  /** Pen-up move to where the playhead is on the drawing (for checking registration). */
+  moveToPlayhead = () =>
+    this.withMachine(async (p) => {
+      const j = this.job;
+      if (!j) return;
+      const pr = progressAt(j, cmdIndexAtTime(j, this.playhead));
+      const pt = drawingPoint(j, pr.stroke, pr.s) ?? j.home;
+      await p.moveTo(pt, $state.snapshot(this.motion));
+    });
+
+  // ---------------------------------------------------------------- plotting
+  /** Plot the current job from the playhead (or from the start if at either end). */
+  async plot() {
+    const j = this.job;
+    if (!j || !this.plotter || this.plotting) return;
+    const atEnd = this.playhead >= j.duration - 1e-6;
+    const from = this.playhead > 0 && !atEnd ? progressAt(j, cmdIndexAtTime(j, this.playhead)) : { stroke: 0, s: 0 };
+    await this.runFrom(j, from.stroke, from.s);
+  }
+
+  /** Resume from the saved checkpoint. `penAtCheckpoint`: carriage is still where it stopped. */
+  async resume(penAtCheckpoint = true) {
+    const cp = this.checkpoint;
+    const j = this.locked && this.activeJob ? this.activeJob : this.job;
+    if (!cp || !j || !this.plotter || this.plotting) return;
+    if (cp.key !== this.planKey && !this.locked) {
+      this.run = { state: "error", message: "The document or settings changed since this plot was paused, so it can't be resumed exactly." };
+      return;
+    }
+    const p = this.plotter;
+    if (penAtCheckpoint && !p.engaged) {
+      // Reconnected: trust that the carriage hasn't moved; continue from the saved position.
+      await p.engage();
+      p.pos = { ...cp.pos };
+    }
+    await this.runFrom(j, cp.stroke, cp.s);
+  }
+
+  private async runFrom(base: Job, stroke: number, s: number) {
+    const p = this.plotter!;
+    p.machine = $state.snapshot(this.machine);
+    this.activeJob = base;
+    const rem = remainderFrom(base, stroke, s);
+    const motion = $state.snapshot(this.motion);
+    const sub = buildJob(rem.ord, p.machine, motion, {
+      start: { ...p.pos },
+      home: base.home,
+      pauseBetweenGroups: this.opts.pauseBetweenGroups,
+      groupLabel: (k) => this.groupLabel(k),
+    });
+    const t0 = timeAt(base, stroke, s);
+    this.pauseRequested = false;
+    this.run = { state: "plotting", message: "" };
+    this.plotProgress = { stroke, s };
+    this.plotPen = { ...p.pos };
+    this.plotPenDown = false;
+    const key = this.planKey;
+
+    const mapIdx = (idx: number) => {
+      const c = sub.cmds[idx];
+      return mapBack(c.stroke, c.s, rem.strokeOffset, rem.sOffset);
+    };
+
+    const result = await p.run(sub, {
+      shouldPause: () => this.pauseRequested,
+      onProgress: (idx) => {
+        const c = sub.cmds[idx];
+        const m = mapIdx(idx);
+        this.plotProgress = m;
+        this.plotPen = { x: c.x, y: c.y };
+        this.plotPenDown = c.down;
+        this.playhead = Math.min(base.duration, t0 + c.t1);
+        const now = Date.now();
+        if (now - this.lastSave > 1000) {
+          this.lastSave = now;
+          void this.saveCheckpoint(key, m, { x: c.x, y: c.y });
+        }
+      },
+      onPenChange: (message) => {
+        this.run = { state: "penchange", message };
+        return new Promise<boolean>((resolve) => {
+          this.penChangeResolve = (go) => {
+            this.penChangeResolve = null;
+            this.run = { state: "plotting", message: "" };
+            resolve(go);
+          };
+        });
+      },
+    });
+
+    if (result.status === "done") {
+      this.run = { state: "idle", message: "Plot finished." };
+      this.plotProgress = { stroke: base.strokes.length, s: 0 };
+      this.playhead = base.duration;
+      this.plotPenDown = false;
+      this.checkpoint = null;
+      await idbDel("checkpoint");
+      this.activeJob = null;
+      return;
+    }
+    const last = result.lastIdx;
+    const m = last >= 0 ? mapIdx(last) : { stroke, s };
+    const pos = last >= 0 ? { x: sub.cmds[last].x, y: sub.cmds[last].y } : { ...p.pos };
+    this.plotProgress = m;
+    this.plotPenDown = false;
+    await this.saveCheckpoint(key, m, pos);
+    if (result.status === "paused") {
+      const why =
+        result.reason === "button" ? "Paused by the plotter's button." : result.reason === "pen-change" ? "Stopped at a pen change." : "Paused.";
+      this.run = { state: "paused", message: why };
+    } else {
+      this.run = {
+        state: "error",
+        message: `Stopped: ${msg(result.error)} Progress is saved. Reconnect, then press Resume.`,
+      };
+    }
+  }
+
+  private async saveCheckpoint(key: string, m: { stroke: number; s: number }, pos: Pt) {
+    if (!this.doc) return;
+    const cp: Checkpoint = {
+      key,
+      name: this.doc.name,
+      stroke: m.stroke,
+      s: m.s,
+      pos,
+      when: Date.now(),
+      layout: $state.snapshot(this.layout),
+      motion: $state.snapshot(this.motion),
+      opts: $state.snapshot(this.opts),
+    };
+    this.checkpoint = cp;
+    await idbSet("checkpoint", cp);
+  }
+
+  pause() {
+    if (this.run.state === "plotting") {
+      this.pauseRequested = true;
+      this.run = { state: "pausing", message: "Pausing…" };
+    }
+  }
+
+  continueAfterPenChange(go: boolean) {
+    this.penChangeResolve?.(go);
+  }
+
+  /** Abandon the paused plot: lift the pen and go home. */
+  async stop() {
+    if (this.plotting) return;
+    this.checkpoint = null;
+    await idbDel("checkpoint");
+    this.activeJob = null;
+    this.run = { state: "idle", message: "" };
+    this.plotProgress = { stroke: 0, s: 0 };
+    if (this.plotter) await this.goHome();
+  }
+
+  async discardCheckpoint() {
+    this.checkpoint = null;
+    await idbDel("checkpoint");
+    if (!this.plotting) {
+      this.run = { state: "idle", message: "" };
+      this.activeJob = null;
+    }
+  }
+
+  /** Fraction (0–1) the checkpoint represents, for display. */
+  checkpointTime(): number {
+    const cp = this.checkpoint;
+    const j = this.viewJob;
+    if (!cp || !j) return 0;
+    return timeAt(j, cp.stroke, cp.s);
+  }
+}
+
+function msg(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
