@@ -15,7 +15,7 @@ import {
   type Job,
 } from "../core/job";
 import { PAGE_SIZES, type LayoutSettings } from "../core/layout";
-import { DEFAULT_MACHINE, DEFAULT_MOTION, type MachineConfig, type MotionSettings } from "../core/machine";
+import { DEFAULT_MACHINE, DEFAULT_MOTION, solveDirections, type Dir, type MachineConfig, type MotionSettings } from "../core/machine";
 import { expandPasses, listGroups, orderStrokes, type GroupBy } from "../core/optimize";
 import { importSvg, type Drawing } from "../core/svg/import";
 import { dedupe, occlude } from "../core/cleanup";
@@ -413,6 +413,52 @@ export class Session {
     this.layout.pageH = b;
   }
 
+  // ---------------------------------------------------------------- setup wizard
+  /** Whether the first-run setup has been completed on this browser. */
+  setupDone = $state(loadJSON("idraw.setupDone", false));
+  wizardOpen = $state(false);
+
+  finishSetup() {
+    this.setupDone = true;
+    saveJSON("idraw.setupDone", true);
+    this.wizardOpen = false;
+  }
+
+  /** Clear direction flags so the wizard observes the raw machine. */
+  resetDirections() {
+    this.machine.swapAxes = false;
+    this.machine.invertX = false;
+    this.machine.invertY = false;
+    this.machine.swapMotors = false;
+  }
+
+  /** Apply the user's observations; false if they are inconsistent. */
+  applyDirections(plusX: Dir, plusY: Dir): boolean {
+    const fix = solveDirections(plusX, plusY);
+    if (!fix) return false;
+    Object.assign(this.machine, fix);
+    return true;
+  }
+
+  /** Draw a square of `size` mm with its corner at (20, 20) mm from home. */
+  drawTestSquare = (size: number) =>
+    this.withMachine(async (p) => {
+      const o = 20;
+      const sq = {
+        strokes: [{ pts: [{ x: o, y: o }, { x: o + size, y: o }, { x: o + size, y: o + size }, { x: o, y: o + size }, { x: o, y: o }], layer: "", color: "" }],
+        group: [""],
+      };
+      const motion = { ...$state.snapshot(this.motion), returnHome: true };
+      await p.run(buildJob(sq, p.machine, motion, { start: { ...p.pos }, home: { x: 0, y: 0 } }));
+    });
+
+  /** Scale steps/mm from a measured test square. */
+  calibrateScale(drawn: number, measured: number): boolean {
+    if (!(measured > 0) || measured / drawn < 0.8 || measured / drawn > 1.25) return false;
+    this.machine.stepsPerMm = Math.round(((this.machine.stepsPerMm * drawn) / measured) * 1000) / 1000;
+    return true;
+  }
+
   // ---------------------------------------------------------------- fonts
   /** Load any single-line fonts the current document's text needs. */
   async ensureFonts() {
@@ -583,6 +629,7 @@ export class Session {
       await p.init();
       this.plotter = p;
       this.conn = { state: "ready", label: t.label, firmware: p.firmware, error: "", kind: t.kind };
+      if (t.kind === "webserial" && !this.setupDone) this.wizardOpen = true;
     } catch (e) {
       try {
         await t.close();

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { dist, type Pt, type Stroke } from "../src/core/geom";
 import { buildJob, cmdIndexAtTime, mapBack, positionAtTime, progressAt, remainderFrom, timeAt } from "../src/core/job";
-import { DEFAULT_MACHINE, DEFAULT_MOTION, fromSteps, toSteps, type MachineConfig } from "../src/core/machine";
+import { DEFAULT_MACHINE, DEFAULT_MOTION, fromSteps, solveDirections, toSteps, type MachineConfig } from "../src/core/machine";
 import { orderStrokes } from "../src/core/optimize";
 import { Plotter } from "../src/device/plotter";
 import { SimTransport } from "../src/device/sim";
@@ -273,4 +273,34 @@ describe("per-pen settings", () => {
     const o = expandPasses({ strokes: [S([[0, 0], [1, 0]], "a"), S([[0, 1], [1, 1]], "b")], group: ["a", "b"] }, (g) => (g === "b" ? 3 : 1));
     expect(o.group).toEqual(["a", "b", "b", "b"]);
   });
+});
+
+describe("direction calibration", () => {
+  // A pretend machine: physical motion = Mphys · (motor-space x, y) for each kind of wiring.
+  const machines: [string, (x: number, y: number) => [number, number]][] = [
+    ["normal", (x, y) => [x, y]],
+    ["x reversed", (x, y) => [-x, y]],
+    ["axes exchanged", (x, y) => [y, x]],
+    ["exchanged + flipped", (x, y) => [-y, x]],
+    ["both reversed", (x, y) => [-x, -y]],
+  ];
+  const dirOf = ([x, y]: [number, number]) => (x > 0 ? "right" : x < 0 ? "left" : y > 0 ? "toward" : "away") as never;
+  for (const [name, phys] of machines)
+    it(`fixes a ${name} machine`, () => {
+      const base = { ...M, invertX: false, invertY: false, swapAxes: false, swapMotors: false, kinematics: "cartesian" as const };
+      const observe = (p: Pt, m: typeof base) => {
+        const [a, b] = toSteps(p, m);
+        return phys(a / m.stepsPerMm, b / m.stepsPerMm);
+      };
+      const fix = solveDirections(dirOf(observe({ x: 10, y: 0 }, base)), dirOf(observe({ x: 0, y: 10 }, base)));
+      expect(fix).not.toBeNull();
+      const m = { ...base, ...fix! };
+      expect(observe({ x: 10, y: 0 }, m)).toEqual([10, 0]);
+      expect(observe({ x: 0, y: 10 }, m)).toEqual([0, 10]);
+      // round trip still holds with the new flags
+      const q = fromSteps(...toSteps({ x: 3, y: -7 }, m), m);
+      expect(q.x).toBeCloseTo(3);
+      expect(q.y).toBeCloseTo(-7);
+    });
+  it("rejects inconsistent answers", () => expect(solveDirections("right", "left")).toBeNull());
 });

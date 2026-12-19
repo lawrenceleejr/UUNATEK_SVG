@@ -8,6 +8,7 @@
   import { PRESETS, Session } from "./ui/session.svelte";
   import Slider from "./ui/Slider.svelte";
   import Timeline from "./ui/Timeline.svelte";
+  import Wizard from "./ui/Wizard.svelte";
   import { posterSize } from "./core/sheets";
   import { FONTS } from "./core/fonts";
 
@@ -132,6 +133,8 @@
   }}
   ondrop={onDrop}
 />
+
+{#if S.wizardOpen}<Wizard {S} />{/if}
 
 <div class="app" class:drag={dragOver}>
   <header>
@@ -472,6 +475,10 @@
 
     <!-- Setup -->
     <h2>Setup</h2>
+    <div class="row">
+      <button disabled={S.plotting} onclick={() => (S.wizardOpen = true)}>Run setup wizard</button>
+      {#if !S.setupDone}<span class="muted small">recommended before your first plot</span>{/if}
+    </div>
     <label class="check">
       <input type="checkbox" bind:checked={S.opts.notify} onchange={() => S.opts.notify && S.enableNotifications()} />
       Notify me when the plotter needs me
@@ -511,6 +518,7 @@
       <summary>Machine &amp; direction check</summary>
       <fieldset disabled={S.plotting}>
         <p class="note muted">Jog → 10 mm: the pen should move right, and ↓ toward you. If not, flip these until it does.</p>
+        <label class="check"><input type="checkbox" bind:checked={S.machine.swapAxes} /> Swap X and Y</label>
         <label class="check"><input type="checkbox" bind:checked={S.machine.invertX} /> Invert X</label>
         <label class="check"><input type="checkbox" bind:checked={S.machine.invertY} /> Invert Y</label>
         <label class="check"><input type="checkbox" bind:checked={S.machine.swapMotors} /> Swap motors</label>

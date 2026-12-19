@@ -5,6 +5,8 @@ export interface MachineConfig {
   /** Axis resolution. 0.0125 mm/step at 16× microstepping → 80 steps/mm. */
   stepsPerMm: number;
   kinematics: "corexy" | "cartesian";
+  /** Exchange X and Y before anything else (for machines whose axes are the other way round). */
+  swapAxes: boolean;
   invertX: boolean;
   invertY: boolean;
   swapMotors: boolean;
@@ -48,6 +50,7 @@ export interface MotionSettings {
 export const DEFAULT_MACHINE: MachineConfig = {
   stepsPerMm: 80,
   kinematics: "corexy",
+  swapAxes: false,
   invertX: false,
   invertY: false,
   swapMotors: false,
@@ -78,8 +81,10 @@ export const DEFAULT_MOTION: MotionSettings = {
 
 /** Motor step positions for a point (absolute, from home). */
 export function toSteps(p: Pt, m: MachineConfig): [number, number] {
-  const x = (m.invertX ? -p.x : p.x) * m.stepsPerMm;
-  const y = (m.invertY ? -p.y : p.y) * m.stepsPerMm;
+  const px = m.swapAxes ? p.y : p.x;
+  const py = m.swapAxes ? p.x : p.y;
+  const x = (m.invertX ? -px : px) * m.stepsPerMm;
+  const y = (m.invertY ? -py : py) * m.stepsPerMm;
   let a: number;
   let b: number;
   if (m.kinematics === "corexy") {
@@ -109,7 +114,28 @@ export function fromSteps(s1: number, s2: number, m: MachineConfig): Pt {
   }
   x /= m.stepsPerMm;
   y /= m.stepsPerMm;
-  return { x: m.invertX ? -x : x, y: m.invertY ? -y : y };
+  x = m.invertX ? -x : x;
+  y = m.invertY ? -y : y;
+  return m.swapAxes ? { x: y, y: x } : { x, y };
+}
+
+export type Dir = "right" | "left" | "toward" | "away";
+const DIR_VEC: Record<Dir, [number, number]> = { right: [1, 0], left: [-1, 0], toward: [0, 1], away: [0, -1] };
+
+/**
+ * Direction calibration. With swapAxes/invert/swapMotors all off, the user reports where
+ * the pen went for a +X command and a +Y command. Returns the flags that make +X go right
+ * and +Y go toward the user, or null if the answers are inconsistent (e.g. both "right").
+ */
+export function solveDirections(plusX: Dir, plusY: Dir): Pick<MachineConfig, "swapAxes" | "invertX" | "invertY" | "swapMotors"> | null {
+  // Observed matrix O: columns = physical motion for commanded +X and +Y (a signed permutation).
+  const [a, c] = DIR_VEC[plusX];
+  const [b, d] = DIR_VEC[plusY];
+  if (Math.abs(a * d - b * c) !== 1) return null;
+  // Correction S' = Oᵀ (inverse of a signed permutation), decomposed as diag(sx, sy) · (swap?).
+  const s00 = a, s01 = c, s10 = b, s11 = d; // Oᵀ
+  if (s01 === 0 && s10 === 0) return { swapAxes: false, invertX: s00 < 0, invertY: s11 < 0, swapMotors: false };
+  return { swapAxes: true, invertX: s01 < 0, invertY: s10 < 0, swapMotors: false };
 }
 
 /** Largest speed (mm/s) along unit direction (ux, uy) that respects the motor step-rate limit. */
