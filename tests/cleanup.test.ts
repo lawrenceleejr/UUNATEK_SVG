@@ -40,6 +40,21 @@ describe("dedupe", () => {
     const r = dedupe(d.strokes);
     expect(total(r.strokes)).toBeCloseTo(before / 2, 0);
   });
+
+  it("leaves small, finely curved lines alone (small text)", () => {
+    // A 2 mm circle in 0.2 mm segments: every segment is shorter than the sliver limit.
+    const ring = S(Array.from({ length: 33 }, (_, i): [number, number] => [Math.cos((i / 32) * 2 * Math.PI), Math.sin((i / 32) * 2 * Math.PI)]));
+    const r = dedupe([ring, S([[3, 0], [3.1, 0.05], [3.2, 0]])]);
+    expect(total(r.strokes)).toBeCloseTo(total([ring]) + 0.2236, 3);
+    expect(r.stats.removedMm).toBeCloseTo(0, 6);
+  });
+
+  it("removes a retrace that runs across many short segments", () => {
+    const arc = S(Array.from({ length: 41 }, (_, i): [number, number] => [5 * Math.cos(i / 40), 5 * Math.sin(i / 40)]));
+    const back = { ...arc, pts: arc.pts.slice().reverse() };
+    const r = dedupe([arc, back]);
+    expect(total(r.strokes)).toBeCloseTo(total([arc]), 3);
+  });
 });
 
 describe("occlude", () => {

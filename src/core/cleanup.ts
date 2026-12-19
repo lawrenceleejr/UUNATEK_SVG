@@ -3,7 +3,7 @@
  *  - dedupe:  drop line portions that retrace an earlier line (no double inking)
  *  - occlude: hide line portions that lie under filled shapes painted above them
  */
-import type { BBox, Fill, Pt, Stroke } from "./geom";
+import { cumulative, pointAt, type BBox, type Fill, type Pt, type Stroke } from "./geom";
 
 type Interval = [number, number];
 
@@ -37,10 +37,20 @@ function mergeIntervals(iv: Interval[]): Interval[] {
   const res: Interval[] = [[...iv[0]] as Interval];
   for (let i = 1; i < iv.length; i++) {
     const last = res[res.length - 1];
-    if (iv[i][0] <= last[1] + 1e-9) last[1] = Math.max(last[1], iv[i][1]);
+    if (iv[i][0] <= last[1] + 1e-6) last[1] = Math.max(last[1], iv[i][1]);
     else res.push([...iv[i]] as Interval);
   }
   return res;
+}
+
+/** The part of a polyline between arclengths s0 and s1. */
+function slice(pts: Pt[], cum: number[], s0: number, s1: number): Pt[] {
+  const a = pointAt(pts, cum, s0);
+  const b = pointAt(pts, cum, s1);
+  const out = [a.pt];
+  for (let i = a.seg + 1; i <= b.seg; i++) out.push(pts[i]);
+  out.push(b.pt);
+  return out;
 }
 
 /** Complement of `covered` within [0, 1], dropping pieces shorter than `minT`. */
@@ -141,17 +151,16 @@ export function dedupe(strokes: Stroke[], tol = 0.05, minPiece = 0.3): { strokes
   const sinMax = Math.sin((8 * Math.PI) / 180);
 
   for (const st of strokes) {
-    const keep: Interval[][] = [];
+    const cum = cumulative(st.pts);
+    const runs: Interval[] = [];
     for (let i = 0; i + 1 < st.pts.length; i++) {
       const a = st.pts[i];
       const c = st.pts[i + 1];
+      const s0 = cum[i];
       const dx = c.x - a.x;
       const dy = c.y - a.y;
       const L = Math.hypot(dx, dy);
-      if (L < 1e-9) {
-        keep.push([]);
-        continue;
-      }
+      if (L < 1e-9) continue;
       const ux = dx / L;
       const uy = dy / L;
       const covered: Interval[] = [];
@@ -175,15 +184,23 @@ export function dedupe(strokes: Stroke[], tol = 0.05, minPiece = 0.3): { strokes
         const hi = Math.min(1, Math.max(tp, tq));
         if (hi > lo) covered.push([lo, hi]);
       });
-      // Ignore tiny covered gaps; they would only add pen lifts.
-      const cov = mergeIntervals(covered).filter(([lo, hi]) => (hi - lo) * L >= minPiece || (lo <= 1e-9 && hi >= 1 - 1e-9));
-      keep.push(complement(cov, minPiece / L));
+      // In arclength along the whole stroke, so runs that cross vertices join up.
+      for (const [lo, hi] of covered) if (hi > lo) runs.push([s0 + lo * L, s0 + hi * L]);
       const id = segA.length;
       segA.push(a);
       segB.push(c);
       grid.insert(segBox(a, c), id);
     }
-    assemble(st, keep, out);
+    const len = cum[cum.length - 1];
+    // Tiny overlaps aren't worth a pen lift; a stroke retraced end to end goes entirely.
+    const cov = mergeIntervals(runs).filter(([lo, hi]) => hi - lo >= minPiece || (lo <= 1e-6 && hi >= len - 1e-6));
+    if (!cov.length) {
+      out.push(st);
+      continue;
+    }
+    // What's left, minus slivers next to a removed run.
+    for (const [lo, hi] of complement(cov.map(([x, y]): Interval => [x / len, y / len]), minPiece / len))
+      out.push({ ...st, pts: slice(st.pts, cum, lo * len, hi * len) });
   }
   return { strokes: out, stats: { removedMm: Math.max(0, totalLen(strokes) - totalLen(out)) } };
 }
