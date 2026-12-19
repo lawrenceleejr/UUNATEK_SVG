@@ -1,10 +1,11 @@
 /** Stroke ordering to minimise pen-up travel (greedy nearest neighbour with reversal). */
 import { dist, polylineLength, type Pt, type Stroke } from "./geom";
+import { alongLine, findReading, UPRIGHT, type Frame } from "./reading";
 
 export type GroupBy = "none" | "layer" | "color";
 
 /** Visual drawing order (useful when filming a plot), or none for pure shortest travel. */
-export type Sweep = "none" | "ltr" | "rtl" | "ttb" | "btt" | "out";
+export type Sweep = "none" | "ltr" | "rtl" | "ttb" | "btt" | "out" | "text";
 
 export interface OrderOptions {
   reorder: boolean;
@@ -12,6 +13,8 @@ export interface OrderOptions {
   sweep?: Sweep;
   /** Band width for sweeps, mm. Smaller = stricter sweep, more pen-up travel. */
   sweepBand?: number;
+  /** Reading frame for "text" (which way the design's lines run on the plotter). */
+  frame?: Frame;
   allowReverse: boolean;
   groupBy: GroupBy;
   /** Groups to plot, in order. Groups not listed are skipped. Undefined = all, in first-seen order. */
@@ -71,7 +74,9 @@ export function orderStrokes(strokes: Stroke[], start: Pt, o: OrderOptions): Ord
       ? members
       : sweep === "none"
         ? greedy(members, pos, o.allowReverse)
-        : sweepOrder(members, pos, o.allowReverse, sweep, Math.max(0.5, o.sweepBand ?? 10), centre);
+        : sweep === "text"
+          ? readingOrder(members, pos, o.allowReverse, o.frame ?? UPRIGHT)
+          : sweepOrder(members, pos, o.allowReverse, sweepKey(sweep, centre), Math.max(0.5, o.sweepBand ?? 10));
     for (const s of ordered) {
       out.push(s);
       gOut.push(g);
@@ -81,26 +86,27 @@ export function orderStrokes(strokes: Stroke[], start: Pt, o: OrderOptions): Ord
   return { strokes: out, group: gOut };
 }
 
+function sweepKey(sweep: Exclude<Sweep, "none" | "text">, centre: Pt): (p: Pt) => number {
+  switch (sweep) {
+    case "ltr":
+      return (p) => p.x;
+    case "rtl":
+      return (p) => -p.x;
+    case "ttb":
+      return (p) => p.y;
+    case "btt":
+      return (p) => -p.y;
+    case "out":
+      return (p) => Math.hypot(p.x - centre.x, p.y - centre.y);
+  }
+}
+
 /**
  * Sweep order: each stroke joins the band where the sweep first reaches it (its leftmost
  * point for left-to-right, nearest point for centre-out); bands are drawn in sweep order,
  * shortest-travel order within a band.
  */
-function sweepOrder(strokes: Stroke[], start: Pt, allowReverse: boolean, sweep: Exclude<Sweep, "none">, band: number, centre: Pt): Stroke[] {
-  const key = (p: Pt): number => {
-    switch (sweep) {
-      case "ltr":
-        return p.x;
-      case "rtl":
-        return -p.x;
-      case "ttb":
-        return p.y;
-      case "btt":
-        return -p.y;
-      case "out":
-        return Math.hypot(p.x - centre.x, p.y - centre.y);
-    }
-  };
+function sweepOrder(strokes: Stroke[], start: Pt, allowReverse: boolean, key: (p: Pt) => number, band: number): Stroke[] {
   const bands = new Map<number, Stroke[]>();
   for (const s of strokes) {
     let k = Infinity;
@@ -114,6 +120,23 @@ function sweepOrder(strokes: Stroke[], start: Pt, allowReverse: boolean, sweep: 
   let pos = start;
   for (const b of [...bands.keys()].sort((x, y) => x - y)) {
     const part = greedy(bands.get(b)!, pos, allowReverse);
+    out.push(...part);
+    if (part.length) pos = part[part.length - 1].pts[part[part.length - 1].pts.length - 1];
+  }
+  return out;
+}
+
+/**
+ * Reading order: lines of text top to bottom, each written along its line; within a
+ * letter (or joined word) a short sweep along the line; artwork drawn whole where it sits.
+ */
+function readingOrder(strokes: Stroke[], start: Pt, allowReverse: boolean, frame: Frame): Stroke[] {
+  const key = alongLine(frame);
+  const out: Stroke[] = [];
+  let pos = start;
+  for (const u of findReading(strokes, frame).units) {
+    const members = u.idx.map((i) => strokes[i]);
+    const part = u.kind === "art" ? greedy(members, pos, allowReverse) : sweepOrder(members, pos, allowReverse, key, Math.max(0.3, u.h / 2));
     out.push(...part);
     if (part.length) pos = part[part.length - 1].pts[part[part.length - 1].pts.length - 1];
   }

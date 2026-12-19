@@ -14,7 +14,7 @@ import {
   timeAt,
   type Job,
 } from "../core/job";
-import { PAGE_SIZES, rotateSweep, type LayoutSettings } from "../core/layout";
+import { PAGE_SIZES, readingFrame, rotateSweep, type LayoutSettings } from "../core/layout";
 import { DEFAULT_MACHINE, DEFAULT_MOTION, solveDirections, supportsLM, type Dir, type MachineConfig, type MotionSettings } from "../core/machine";
 import { expandPasses, listGroups, orderStrokes, type GroupBy, type Sweep } from "../core/optimize";
 import { importSvg, type Drawing } from "../core/svg/import";
@@ -253,6 +253,7 @@ export class Session {
         // Directions are relative to the design, so they turn with the layout's rotation.
         sweep: this.opts.order === "shortest" || this.opts.order === "svg" ? "none" : rotateSweep(this.opts.order, this.layout.rotate),
         sweepBand: this.opts.sweepBand,
+        frame: readingFrame(this.layout.rotate),
         allowReverse: this.opts.reverse,
         groupBy: this.groupBy,
         groups,

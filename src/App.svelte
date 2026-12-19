@@ -246,6 +246,7 @@
       <label class="field">
         <span>Drawing order</span>
         <select bind:value={S.opts.order}>
+          <option value="text">Reading order (lines of text)</option>
           <option value="ltr">Left to right</option>
           <option value="rtl">Right to left</option>
           <option value="ttb">Top to bottom</option>
@@ -255,7 +256,9 @@
           <option value="svg">As in the SVG</option>
         </select>
       </label>
-      {#if S.opts.order !== "shortest" && S.opts.order !== "svg"}
+      {#if S.opts.order === "text"}
+        <p class="note muted">Finds the lines of text and writes them top to bottom, each from its start to its end. Borders and artwork are drawn whole, in place. Follows Rotate.</p>
+      {:else if S.opts.order !== "shortest" && S.opts.order !== "svg"}
         <Slider label="Sweep band" bind:value={S.opts.sweepBand} min={1} max={60} unit="mm"
           hint="Directions follow the design, turning with Rotate. The page is drawn one band at a time; narrower bands sweep more strictly but add pen-up travel." />
       {/if}

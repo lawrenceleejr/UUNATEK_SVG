@@ -153,6 +153,11 @@ const DIR_VEC: Record<Dir4, [number, number]> = { ltr: [1, 0], rtl: [-1, 0], ttb
  * A sweep direction given relative to the design, as a direction on the plotter after the
  * layout's rotation (same linear map as `layout`: 90° sends design +x to plotter +y).
  */
+/** The design's reading frame on the plotter: u = along its lines, v = down its page. */
+export function readingFrame(rotate: LayoutSettings["rotate"]): { u: [number, number]; v: [number, number] } {
+  return { u: DIR_VEC[rotateSweep("ltr" as Dir4, rotate)], v: DIR_VEC[rotateSweep("ttb" as Dir4, rotate)] };
+}
+
 export function rotateSweep<S extends string>(sweep: S, rotate: LayoutSettings["rotate"]): S {
   if (!(sweep in DIR_VEC)) return sweep; // "out", "none", …
   let [dx, dy] = DIR_VEC[sweep as unknown as Dir4];
