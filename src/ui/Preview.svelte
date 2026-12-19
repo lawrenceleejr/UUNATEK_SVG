@@ -44,7 +44,14 @@
   let ink: HTMLCanvasElement | null = null;
   let inkDone = { stroke: 0, s: 0 };
   let inkJob: Job | null = null;
+  /** What is on screen: mm → CSS px. */
   let view = { s: 1, ox: 0, oy: 0 };
+  /** The view the offscreen layers were drawn at (they are scaled while a zoom settles). */
+  let rv = { s: 1, ox: 0, oy: 0 };
+  /** Zoom on top of the fitted view, in screen space: screen = k · fitted + t. */
+  let zoom = $state({ k: 1, tx: 0, ty: 0 });
+  const ZMIN = 0.5;
+  const ZMAX = 60;
 
   /** Lines still to plot: the pen's own colour, faded, so multi-pen pieces read correctly. */
   function pendingColor(c: string): string {
@@ -73,12 +80,12 @@
     const maxX = Math.max(travel.w, paper.x + paper.w);
     const maxY = Math.max(travel.h, paper.y + paper.h);
     const pad = 24;
-    const s = Math.min((size.w - 2 * pad) / (maxX - minX), (size.h - 2 * pad) / (maxY - minY));
-    view = {
-      s,
-      ox: (size.w - (maxX - minX) * s) / 2 - minX * s,
-      oy: (size.h - (maxY - minY) * s) / 2 - minY * s,
-    };
+    const fs = Math.min((size.w - 2 * pad) / (maxX - minX), (size.h - 2 * pad) / (maxY - minY));
+    const fox = (size.w - (maxX - minX) * fs) / 2 - minX * fs;
+    const foy = (size.h - (maxY - minY) * fs) / 2 - minY * fs;
+    const { k, tx, ty } = zoom;
+    view = { s: fs * k, ox: fox * k + tx, oy: foy * k + ty };
+    const s = view.s;
     paperCenter = { x: view.ox + (paper.x + paper.w / 2) * s, y: view.oy + (paper.y + paper.h / 2) * s };
   }
 
@@ -91,7 +98,7 @@
 
   function ctxFor(c: HTMLCanvasElement) {
     const g = c.getContext("2d")!;
-    g.setTransform(size.dpr * view.s, 0, 0, size.dpr * view.s, size.dpr * view.ox, size.dpr * view.oy);
+    g.setTransform(size.dpr * rv.s, 0, 0, size.dpr * rv.s, size.dpr * rv.ox, size.dpr * rv.oy);
     g.lineJoin = "round";
     g.lineCap = "round";
     return g;
@@ -148,6 +155,7 @@
   }
 
   function buildBase() {
+    rv = { ...view };
     base = mk();
     const g = ctxFor(base);
     const px = 1 / view.s; // one CSS pixel in mm
@@ -213,11 +221,11 @@
     const behind = progress.stroke < inkDone.stroke || (progress.stroke === inkDone.stroke && progress.s < inkDone.s - 1e-9);
     if (behind) resetInk();
     const g = ctxFor(ink!);
-    g.lineWidth = Math.max(1.3 / view.s, 0.4);
+    g.lineWidth = Math.max(1.3 / rv.s, 0.4);
     if (inkPreview) {
       // Real ink is slightly translucent where strokes overlap.
       g.globalAlpha = 0.88;
-      drawRange(g, job, inkDone, progress, (k) => inkColor(job!.strokes[k].color), (k) => Math.max(nibWidth(k), 0.6 / view.s));
+      drawRange(g, job, inkDone, progress, (k) => inkColor(job!.strokes[k].color), (k) => Math.max(nibWidth(k), 0.6 / rv.s));
       g.globalAlpha = 1;
     } else drawRange(g, job, inkDone, progress, (k) => inkColor(job!.strokes[k].color));
     inkDone = { ...progress };
@@ -228,6 +236,9 @@
     const g = canvas.getContext("2d")!;
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.clearRect(0, 0, canvas.width, canvas.height);
+    // Layers drawn at an older zoom are scaled into place until they are redrawn.
+    const a = view.s / rv.s;
+    g.setTransform(a, 0, 0, a, (view.ox - a * rv.ox) * size.dpr, (view.oy - a * rv.oy) * size.dpr);
     if (base) g.drawImage(base, 0, 0);
     if (ink) {
       // On light paper ink darkens what's under it, like the real thing.
@@ -235,6 +246,7 @@
       g.drawImage(ink, 0, 0);
       g.globalCompositeOperation = "source-over";
     }
+    g.setTransform(1, 0, 0, 1, 0, 0);
     if (pen) {
       const x = (view.ox + pen.x * view.s) * size.dpr;
       const y = (view.oy + pen.y * view.s) * size.dpr;
@@ -270,17 +282,114 @@
     });
   });
 
+  // Zooming: move the scaled layers at once, redraw them sharp once the gesture rests.
+  let settle: ReturnType<typeof setTimeout> | undefined;
+  function rebuild() {
+    buildBase();
+    resetInk();
+    updateInk();
+    compose();
+  }
+  $effect(() => {
+    void [zoom.k, zoom.tx, zoom.ty];
+    untrack(() => {
+      computeView();
+      compose();
+      clearTimeout(settle);
+      if (view.s !== rv.s || view.ox !== rv.ox || view.oy !== rv.oy) settle = setTimeout(rebuild, 140);
+    });
+  });
+
+  function zoomAt(px: number, py: number, f: number) {
+    const k = Math.min(ZMAX, Math.max(ZMIN, zoom.k * f));
+    const g = k / zoom.k;
+    zoom = { k, tx: px - g * (px - zoom.tx), ty: py - g * (py - zoom.ty) };
+  }
+  function zoomBy(f: number) {
+    zoomAt(size.w / 2, size.h / 2, f);
+  }
+  function fit() {
+    zoom = { k: 1, tx: 0, ty: 0 };
+  }
+  function local(e: { clientX: number; clientY: number }) {
+    const r = host.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  }
+  function onWheel(e: WheelEvent) {
+    e.preventDefault();
+    const p = local(e);
+    const dy = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? size.h : 1);
+    // Pinch on a trackpad arrives as ctrl+wheel with small deltas.
+    zoomAt(p.x, p.y, Math.exp(-dy * (e.ctrlKey ? 0.01 : 0.0025)));
+  }
+  const pointers = new Map<number, { x: number; y: number }>();
+  function onDown(e: PointerEvent) {
+    if (e.button !== 0 || (e.target as Element).closest("button, a, input, select, label, .center")) return;
+    host.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, local(e));
+  }
+  function onMove(e: PointerEvent) {
+    const prev = pointers.get(e.pointerId);
+    if (!prev) return;
+    const p = local(e);
+    if (pointers.size === 1) zoom = { ...zoom, tx: zoom.tx + p.x - prev.x, ty: zoom.ty + p.y - prev.y };
+    else if (pointers.size === 2) {
+      const other = [...pointers].find(([id]) => id !== e.pointerId)![1];
+      const d0 = Math.hypot(prev.x - other.x, prev.y - other.y);
+      const d1 = Math.hypot(p.x - other.x, p.y - other.y);
+      const mid = { x: (p.x + other.x) / 2, y: (p.y + other.y) / 2 };
+      zoom = { ...zoom, tx: zoom.tx + (p.x - prev.x) / 2, ty: zoom.ty + (p.y - prev.y) / 2 };
+      if (d0 > 0) zoomAt(mid.x, mid.y, d1 / d0);
+    }
+    pointers.set(e.pointerId, p);
+  }
+  function onUp(e: PointerEvent) {
+    pointers.delete(e.pointerId);
+  }
+  function onKey(e: KeyboardEvent) {
+    if (e.key === "+" || e.key === "=") zoomBy(1.25);
+    else if (e.key === "-" || e.key === "_") zoomBy(1 / 1.25);
+    else if (e.key === "0") fit();
+    else {
+      const step = 40;
+      const d = { ArrowLeft: [step, 0], ArrowRight: [-step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] }[e.key];
+      if (!d) return;
+      zoom = { ...zoom, tx: zoom.tx + d[0], ty: zoom.ty + d[1] };
+    }
+    e.preventDefault();
+  }
+
   onMount(() => {
+    host.addEventListener("wheel", onWheel, { passive: false });
     const ro = new ResizeObserver(() => {
       const r = host.getBoundingClientRect();
       size = { w: Math.max(100, r.width), h: Math.max(100, r.height), dpr: window.devicePixelRatio || 1 };
     });
     ro.observe(host);
-    return () => ro.disconnect();
+    return () => {
+      ro.disconnect();
+      host.removeEventListener("wheel", onWheel);
+      clearTimeout(settle);
+    };
   });
 </script>
 
-<div class="preview" bind:this={host}>
+<!-- An application region: it takes pan/zoom gestures and arrow keys. -->
+<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+<div
+  class="preview"
+  class:zoomed={zoom.k !== 1 || zoom.tx !== 0 || zoom.ty !== 0}
+  bind:this={host}
+  tabindex="0"
+  role="application"
+  aria-label="Plot preview. Scroll or pinch to zoom, drag to pan, double-click to fit."
+  onpointerdown={onDown}
+  onpointermove={onMove}
+  onpointerup={onUp}
+  onpointercancel={onUp}
+  ondblclick={fit}
+  onkeydown={onKey}
+>
   <canvas
     bind:this={canvas}
     width={Math.round(size.w * size.dpr)}
@@ -290,6 +399,11 @@
   {#if children}
     <div class="center" style="left:{paperCenter.x}px;top:{paperCenter.y}px">{@render children()}</div>
   {/if}
+  <div class="zoom" role="group" aria-label="Zoom">
+    <button class="link" title="Zoom out (−)" aria-label="Zoom out" onclick={() => zoomBy(1 / 1.5)} ondblclick={(e) => e.stopPropagation()}>−</button>
+    <button class="link mono" title="Fit to window (0, or double-click the preview)" onclick={fit} ondblclick={(e) => e.stopPropagation()}>{Math.round(zoom.k * 100)}%</button>
+    <button class="link" title="Zoom in (+)" aria-label="Zoom in" onclick={() => zoomBy(1.5)} ondblclick={(e) => e.stopPropagation()}>+</button>
+  </div>
 </div>
 
 <style>
@@ -299,6 +413,41 @@
     height: 100%;
     min-height: 320px;
     overflow: hidden;
+  }
+  .preview {
+    cursor: grab;
+    touch-action: none;
+    outline: none;
+  }
+  .preview:active {
+    cursor: grabbing;
+  }
+  .preview:focus-visible {
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .zoom {
+    position: absolute;
+    right: 0.6rem;
+    bottom: 0.4rem;
+    display: flex;
+    gap: 0.15rem;
+    align-items: baseline;
+    color: var(--muted);
+    font-size: var(--f-1, 0.83rem);
+    opacity: 0.7;
+    transition: opacity 0.15s;
+  }
+  .preview:hover .zoom,
+  .zoomed .zoom {
+    opacity: 1;
+  }
+  .zoom button {
+    min-width: 1.6em;
+    padding: 0.1em 0.3em;
+    color: inherit;
+  }
+  .zoom button:hover {
+    color: var(--text);
   }
   .center {
     position: absolute;
