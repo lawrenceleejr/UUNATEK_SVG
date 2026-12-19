@@ -121,6 +121,8 @@
     const h = turned ? drawing.widthMm : drawing.heightMm;
     return w > h * 1.05 !== S.layout.pageW > S.layout.pageH * 1.05 && Math.abs(w - h) > 0.05 * Math.max(w, h);
   });
+  /** The one thing to do next; only its button is emphasised. */
+  const next = $derived(!S.doc ? "open" : !connected ? "connect" : !S.setupDone && S.conn.kind === "webserial" ? "setup" : "plot");
   const pctDone = $derived(job && job.duration > 0 ? Math.round((S.playhead / job.duration) * 100) : 0);
   const presetMatches = (name: string) => {
     const p = PRESETS[name];
@@ -164,7 +166,7 @@
         {/if}
       </span>
       {#if S.serialSupported}
-        <button class={connected ? "" : "primary"} disabled={S.plotting} onclick={() => S.choosePort(false)}>
+        <button class={next === "connect" ? "primary" : ""} disabled={S.plotting} onclick={() => S.choosePort(false)}>
           {connected && S.conn.kind === "webserial" ? "Reconnect" : "Connect USB"}
         </button>
       {/if}
@@ -227,7 +229,7 @@
         {/if}
       </div>
       <div class="row">
-        <button class={S.doc ? "" : "primary"} disabled={S.locked} onclick={() => fileInput.click()}>{S.doc ? "Open another…" : "Open SVG…"}</button>
+        <button disabled={S.locked} onclick={() => fileInput.click()}>{S.doc ? "Open another…" : "Open SVG…"}</button>
         {#if !S.doc}<button class="link small" disabled={S.locked} onclick={() => S.openText("sample.svg", sampleSvg())}>or try a sample</button>{/if}
       </div>
       <input bind:this={fileInput} type="file" accept=".svg,image/svg+xml" hidden onchange={(e) => openFile((e.target as HTMLInputElement).files?.[0])} />
@@ -250,6 +252,18 @@
             {#if wrongWay}<button class="small" onclick={() => S.setLandscape(!S.opts.landscape)}>Turn paper to {S.opts.landscape ? "portrait" : "landscape"}</button>{/if}
           </div>
         </div>
+      {/if}
+      {#if wrongWay && !(S.laidOut && S.laidOut.clipped > 0) && !S.locked && S.opts.sheets.mode !== "tiles"}
+        <p class="note muted suggest">
+          The drawing is {S.opts.landscape ? "upright" : "wide"}, the paper {S.opts.landscape ? "wide" : "upright"}.
+          <button class="link small" onclick={() => S.setLandscape(!S.opts.landscape)}>Turn the paper</button>
+        </p>
+      {/if}
+      {#if drawing && drawing.text.count > 0 && S.opts.order !== "text" && !S.locked}
+        <p class="note muted suggest">
+          This drawing has text.
+          <button class="link small" onclick={() => (S.opts.order = "text")}>Write it line by line</button>
+        </p>
       {/if}
       {#if drawing && drawing.text.count > 0}
         <label class="field">
@@ -536,7 +550,7 @@
     <section>
       <h2>Plotter</h2>
       <div class="row">
-        <button class={S.setupDone ? "" : "primary"} disabled={S.plotting} onclick={() => (S.wizardOpen = true)}>Setup wizard</button>
+        <button class={next === "setup" ? "primary" : ""} disabled={S.plotting} onclick={() => (S.wizardOpen = true)}>Setup wizard</button>
         {#if !S.setupDone}<span class="muted small">do this once, before your first plot</span>{/if}
       </div>
       <label class="check" title="Pen changes, finished sheets, pauses and errors. The screen also stays awake while plotting, as long as this tab is visible.">
@@ -903,6 +917,10 @@
     letter-spacing: 0;
     color: var(--faint);
     margin-left: 0.3em;
+  }
+  .suggest .link {
+    margin-left: 0.3em;
+    font-size: inherit;
   }
   .fix {
     margin: 0.6rem 0 0.2rem;
