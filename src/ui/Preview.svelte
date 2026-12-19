@@ -37,7 +37,12 @@
   let inkJob: Job | null = null;
   let view = { s: 1, ox: 0, oy: 0 };
 
-  const PENDING = "#cfcabd";
+  /** Lines still to plot: the pen's own colour, faded, so multi-pen pieces read correctly. */
+  function pendingColor(c: string): string {
+    const ink = inkColor(c);
+    const n = parseInt(ink.slice(1), 16);
+    return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, 0.32)`;
+  }
   const TRAVEL = "rgba(124, 146, 178, 0.5)";
 
   function inkColor(c: string): string {
@@ -163,7 +168,7 @@
     }
     // Pending ink
     g.lineWidth = Math.max(0.8 * px, 0.3);
-    drawRange(g, job, { stroke: 0, s: 0 }, { stroke: job.strokes.length, s: 0 }, () => PENDING);
+    drawRange(g, job, { stroke: 0, s: 0 }, { stroke: job.strokes.length, s: 0 }, (k) => pendingColor(job!.strokes[k].color));
   }
 
   function resetInk() {

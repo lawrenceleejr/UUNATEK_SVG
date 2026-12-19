@@ -13,8 +13,16 @@ preview it, and press Plot.
   continuously, so you can resume after a USB unplug or a browser reload.
 - **Pen & speed:** drawing and travel speed, pen pressure, lift height, ink-settle pause,
   multiple passes, and presets (fine liner, gel, marker, brush pen, fast draft).
-- **Multiple pens:** strokes are grouped by Inkscape layer or stroke colour. The plot
-  pauses for a pen change between groups.
+- **Multiple pens, each with its own settings:** strokes are grouped by Inkscape layer or
+  stroke colour. Each group can have its own speed, pressure, ink settle, passes and preset
+  (for example a slow, heavy brush layer and a fast fine-liner layer). The plot pauses for
+  a pen change between groups.
+- **Clean-up:** *Remove overlapping lines* draws retraced lines only once, so ink doesn't
+  pool. *Hide lines under filled shapes* cuts away lines covered by filled shapes higher
+  in the SVG, as the drawing looks on screen.
+- **Editions:** plot the same drawing on N sheets, numbered “3/25” in a margin corner.
+- **Tiles:** split a large drawing over several sheets, with overlap, alignment marks and
+  sheet numbers. A tile map lets you preview or re-plot any sheet.
 - **Simulator:** try everything without a plotter.
 
 ## Quick start (Mac)
@@ -50,6 +58,8 @@ Everything runs in the page, written in TypeScript:
 | `src/core/svg/` | SVG import: transforms, units, `viewBox`, `<use>`, CSS classes, Inkscape layers. Curves are flattened to 0.02 mm. |
 | `src/core/layout.ts` | Paper size, placement, scale, rotation and clipping. |
 | `src/core/optimize.ts` | Nearest-neighbour stroke ordering with reversal, plus passes. |
+| `src/core/cleanup.ts` | Removal of overlapping lines, and of lines hidden under filled shapes. |
+| `src/core/sheets.ts` | Editions, tiling, alignment marks and a small single-stroke numbering font. |
 | `src/core/job.ts` | Trapezoidal motion planning with cornering, then EBB `SM` / `SP` commands. Each command is tagged with its time and drawing progress; preview, scrubbing and resume are all built from this. |
 | `src/core/machine.ts` | iDraw H SE config: CoreXY, 80 steps/mm, servo range. |
 | `src/device/` | Web Serial transport, EBB protocol client, plot runner (pause/resume, pen changes, hardware button), and a virtual EBB used by the tests and the Simulate button. |

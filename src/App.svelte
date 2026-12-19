@@ -230,7 +230,7 @@
       <div class="field">
         <span>Paper</span>
         <span class="inline">
-          <select value={S.opts.pageName} onchange={(e) => S.setPage((e.target as HTMLSelectElement).value)}>
+          <select aria-label="Paper size" value={S.opts.pageName} onchange={(e) => S.setPage((e.target as HTMLSelectElement).value)}>
             {#each Object.keys(PAGE_SIZES) as n}<option value={n}>{n}</option>{/each}
             <option value="Custom">Custom</option>
           </select>
@@ -241,25 +241,25 @@
         <Num label="Width" bind:value={S.layout.pageW} unit="mm" min={10} step={1} />
         <Num label="Height" bind:value={S.layout.pageH} unit="mm" min={10} step={1} />
       {/if}
-      <div class="field">
+      <label class="field">
         <span>Placement</span>
         <select bind:value={S.layout.fit}>
           <option value="original">As in the SVG</option>
           <option value="center">Centred, actual size</option>
           <option value="fit">Fit inside margins</option>
         </select>
-      </div>
+      </label>
       {#if S.layout.fit !== "fit"}
         <Num label="Scale" unit="%" min={1} max={1000} step={1}
           bind:value={() => Math.round(S.layout.scale * 1000) / 10, (v) => (S.layout.scale = v / 100)} />
       {/if}
       <Num label="Margin" bind:value={S.layout.margin} unit="mm" min={0} step={1} />
-      <div class="field">
+      <label class="field">
         <span>Rotate</span>
         <select bind:value={S.layout.rotate}>
           <option value={0}>0°</option><option value={90}>90°</option><option value={180}>180°</option><option value={270}>270°</option>
         </select>
-      </div>
+      </label>
       <label class="check"><input type="checkbox" bind:checked={S.layout.clip} /> Clip to paper</label>
       <label class="check"><input type="checkbox" bind:checked={S.opts.showTravel} /> Show pen-up travel</label>
       <details>
@@ -278,7 +278,7 @@
       <h2>Pens</h2>
       <p class="note muted">Each group can have its own pen: click its settings to change speed, pressure and passes.</p>
       <fieldset disabled={S.plotting}>
-        <div class="field">
+        <label class="field">
           <span>Group by</span>
           <select bind:value={S.opts.groupBy} disabled={S.locked}>
             <option value="auto">Auto ({S.groupBy})</option>
@@ -286,7 +286,7 @@
             <option value="color">Stroke colour</option>
             <option value="none">One pen</option>
           </select>
-        </div>
+        </label>
         <ul class="groups">
           {#each S.groups as g, i}
             {@const pen = S.groupPen(g.key)}
@@ -361,13 +361,13 @@
       {#if S.opts.sheets.mode !== "single"}
         <label class="check"><input type="checkbox" bind:checked={S.opts.sheets.number} /> Number each sheet <span class="muted">(“3/25”)</span></label>
         {#if S.opts.sheets.number}
-          <div class="field">
+          <label class="field">
             <span>Number position</span>
             <select bind:value={S.opts.sheets.numberCorner}>
               <option value="br">Bottom right</option><option value="bl">Bottom left</option>
               <option value="tr">Top right</option><option value="tl">Top left</option>
             </select>
-          </div>
+          </label>
           <Num label="Number height" bind:value={S.opts.sheets.numberSize} unit="mm" min={1} max={20} step={0.5} />
         {/if}
       {/if}
@@ -427,10 +427,10 @@
         <label class="check"><input type="checkbox" bind:checked={S.machine.invertX} /> Invert X</label>
         <label class="check"><input type="checkbox" bind:checked={S.machine.invertY} /> Invert Y</label>
         <label class="check"><input type="checkbox" bind:checked={S.machine.swapMotors} /> Swap motors</label>
-        <div class="field">
+        <label class="field">
           <span>Kinematics</span>
           <select bind:value={S.machine.kinematics}><option value="corexy">CoreXY</option><option value="cartesian">Cartesian</option></select>
-        </div>
+        </label>
         <Num label="Steps per mm" bind:value={S.machine.stepsPerMm} min={1} max={1000} step={0.01} />
         <Num label="Travel X" bind:value={S.machine.travelX} unit="mm" min={10} step={1} />
         <Num label="Travel Y" bind:value={S.machine.travelY} unit="mm" min={10} step={1} />
@@ -442,12 +442,12 @@
     </details>
     <details>
       <summary>Simulator</summary>
-      <div class="field">
+      <label class="field">
         <span>Speed</span>
         <select bind:value={S.opts.simSpeed}>
           <option value={1}>Real time</option><option value={8}>8×</option><option value={32}>32×</option><option value={200}>200×</option>
         </select>
-      </div>
+      </label>
       <p class="note muted">Applies the next time you press Simulate.</p>
     </details>
   </aside>
@@ -761,8 +761,7 @@
   .tilemap {
     display: grid;
     gap: 3px;
-    max-width: 12rem;
-    max-height: 12rem;
+    max-width: 7.5rem;
     margin: 0.3rem auto 0;
   }
   .tilemap button {
@@ -772,7 +771,7 @@
     color: var(--muted);
     border-color: var(--line);
     border-radius: 2px;
-    min-height: 1.6rem;
+    min-height: 1.4rem;
   }
   .tilemap button.on {
     background: var(--paper);
