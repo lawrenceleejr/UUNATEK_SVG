@@ -25,12 +25,31 @@
   let dragOver = $state(false);
   let jogStep = $state(10);
   let openPen = $state<string | null>(null);
+  /** Chrome's deferred install prompt, if the app can be installed. */
+  let installPrompt = $state<(Event & { prompt: () => Promise<void> }) | null>(null);
 
   onMount(() => {
     void S.restore();
     const vis = () => S.onVisibility();
     document.addEventListener("visibilitychange", vis);
-    return () => document.removeEventListener("visibilitychange", vis);
+    const bip = (e: Event) => {
+      e.preventDefault();
+      installPrompt = e as Event & { prompt: () => Promise<void> };
+    };
+    const installed = () => (installPrompt = null);
+    window.addEventListener("beforeinstallprompt", bip);
+    window.addEventListener("appinstalled", installed);
+    // Opened as an installed app with an SVG ("Open with…"): load it.
+    const lq = (window as unknown as { launchQueue?: { setConsumer: (f: (p: { files: { getFile(): Promise<File> }[] }) => void) => void } }).launchQueue;
+    lq?.setConsumer(async (params) => {
+      const h = params.files?.[0];
+      if (h) await openFile(await h.getFile());
+    });
+    return () => {
+      document.removeEventListener("visibilitychange", vis);
+      window.removeEventListener("beforeinstallprompt", bip);
+      window.removeEventListener("appinstalled", installed);
+    };
   });
 
   // Fetch single-line fonts when the document has text that needs them.
@@ -139,6 +158,13 @@
         </button>
       {/if}
       <button disabled={S.plotting} onclick={() => S.connectSim()}>Simulate</button>
+      {#if installPrompt}
+        <button class="link" title="Install iDraw Studio as an app in your Dock; it also works offline"
+          onclick={async () => {
+            await installPrompt?.prompt();
+            installPrompt = null;
+          }}>Install app</button>
+      {/if}
       {#if connected}<button class="link" disabled={S.plotting} onclick={() => S.disconnect()}>Disconnect</button>{/if}
     </div>
     {#if S.conn.error}<p class="conn-error">{S.conn.error}</p>{/if}
