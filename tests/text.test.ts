@@ -5,7 +5,7 @@ import { pickFontId, type FontData } from "../src/core/fonts";
 import { bboxOf } from "../src/core/geom";
 import { parse } from "./helpers";
 
-const fonts: Record<string, FontData> = { ems_readability: sans as FontData, ems_allure: script as FontData };
+const fonts: Record<string, FontData> = { ems_readability: sans as unknown as FontData, ems_allure: script as unknown as FontData };
 const fontFor = (family: string, italic: boolean, bold: boolean) => {
   const id = pickFontId(family, italic, bold);
   return { id, data: fonts[id] };

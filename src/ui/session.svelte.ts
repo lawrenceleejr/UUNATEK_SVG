@@ -21,6 +21,7 @@ import { importSvg, type Drawing } from "../core/svg/import";
 import { dedupe, occlude } from "../core/cleanup";
 import type { Stroke } from "../core/geom";
 import { DEFAULT_SHEETS, layoutSheet, sheetCount, type SheetSettings } from "../core/sheets";
+import { cachedFont, loadFont, pickFontId } from "../core/fonts";
 import { Plotter } from "../device/plotter";
 import { SimTransport } from "../device/sim";
 import type { Transport } from "../device/transport";
@@ -47,10 +48,20 @@ export interface Options {
   /** Per-pen overrides, keyed by `${groupBy}:${groupKey}`. */
   groupPens: Record<string, GroupPen>;
   sheets: SheetSettings;
+  /** Single-line font for SVG text: "auto" matches the SVG's font-family. */
+  textFont: string;
+  /** Desktop notifications when the plotter needs you. */
+  notify: boolean;
+  /** Realistic ink preview: nib width and paper colour. */
+  inkPreview: boolean;
+  penWidth: number;
+  paperColor: string;
 }
 
 /** Settings a single pen (group) can override. */
 export interface GroupPen {
+  /** Nib width for the ink preview, mm. */
+  width?: number;
   speedDown?: number;
   accelDown?: number;
   cornering?: number;
@@ -98,6 +109,11 @@ export const DEFAULT_OPTIONS: Options = {
   occlude: false,
   groupPens: {},
   sheets: { ...DEFAULT_SHEETS },
+  textFont: "auto",
+  notify: true,
+  inkPreview: false,
+  penWidth: 0.4,
+  paperColor: "#f4f1e8",
 };
 
 export interface Checkpoint {
@@ -126,10 +142,24 @@ export class Session {
   // ---- document ----
   doc = $state.raw<{ name: string; text: string } | null>(null);
 
+  /** Bumped when a font finishes loading, so text is re-laid out. */
+  fontVersion = $state(0);
+
   imported = $derived.by((): { drawing: Drawing | null; error: string } => {
     if (!this.doc) return { drawing: null, error: "" };
+    void this.fontVersion;
+    const override = this.opts.textFont;
     try {
-      return { drawing: importSvg(this.doc.text, { tolerance: this.opts.tolerance }), error: "" };
+      return {
+        drawing: importSvg(this.doc.text, {
+          tolerance: this.opts.tolerance,
+          fontFor: (family, italic, bold) => {
+            const id = override !== "auto" ? override : pickFontId(family, italic, bold);
+            return { id, data: cachedFont(id) };
+          },
+        }),
+        error: "",
+      };
     } catch (e) {
       return { drawing: null, error: e instanceof Error ? e.message : String(e) };
     }
@@ -251,6 +281,7 @@ export class Session {
               this.opts.occlude,
               this.opts.sheets,
               this.sheetIndex,
+              this.opts.textFont,
               Object.entries(this.opts.groupPens).map(([k, v]) => [k, v.passes]),
             ]),
         )
@@ -380,6 +411,63 @@ export class Session {
     const [a, b] = this.opts.landscape ? [h, w] : [w, h];
     this.layout.pageW = a;
     this.layout.pageH = b;
+  }
+
+  // ---------------------------------------------------------------- fonts
+  /** Load any single-line fonts the current document's text needs. */
+  async ensureFonts() {
+    const missing = this.imported.drawing?.text.missingFonts ?? [];
+    if (!missing.length) return;
+    await Promise.all(missing.map((id) => loadFont(id).catch(() => undefined)));
+    this.fontVersion++;
+  }
+
+  // ---------------------------------------------------------------- wake lock & notifications
+  private wakeLock: WakeLockSentinel | null = null;
+  /** Whether the screen is being kept awake right now (for the UI). */
+  awake = $state(false);
+
+  private async keepAwake(on: boolean) {
+    try {
+      if (on && !this.wakeLock && "wakeLock" in navigator && document.visibilityState === "visible") {
+        this.wakeLock = await navigator.wakeLock.request("screen");
+        this.wakeLock.addEventListener("release", () => {
+          this.wakeLock = null;
+          this.awake = false;
+        });
+        this.awake = true;
+      } else if (!on && this.wakeLock) {
+        await this.wakeLock.release();
+        this.wakeLock = null;
+        this.awake = false;
+      }
+    } catch {
+      this.awake = false;
+    }
+  }
+
+  /** The browser drops the wake lock when the tab is hidden; take it back when visible again. */
+  onVisibility() {
+    if (this.plotting && document.visibilityState === "visible") void this.keepAwake(true);
+  }
+
+  async enableNotifications() {
+    if (!("Notification" in window)) return;
+    if (Notification.permission === "default") await Notification.requestPermission();
+  }
+
+  private notify(title: string, body: string) {
+    if (!this.opts.notify || !("Notification" in window) || Notification.permission !== "granted") return;
+    if (document.visibilityState === "visible" && document.hasFocus()) return;
+    try {
+      const n = new Notification(title, { body, tag: "idraw", icon: "icon-192.png" });
+      n.onclick = () => {
+        window.focus();
+        n.close();
+      };
+    } catch {
+      /* some platforms only allow notifications from a service worker */
+    }
   }
 
   // ---------------------------------------------------------------- per-pen settings
@@ -606,6 +694,8 @@ export class Session {
     const t0 = timeAt(base, stroke, s);
     this.pauseRequested = false;
     this.run = { state: "plotting", message: "" };
+    void this.keepAwake(true);
+    if (this.opts.notify) void this.enableNotifications();
     this.plotProgress = { stroke, s };
     this.plotPen = { ...p.pos };
     this.plotPenDown = false;
@@ -633,6 +723,7 @@ export class Session {
       },
       onPenChange: (message) => {
         this.run = { state: "penchange", message };
+        this.notify("Pen change", message);
         return new Promise<boolean>((resolve) => {
           this.penChangeResolve = (go) => {
             this.penChangeResolve = null;
@@ -643,6 +734,7 @@ export class Session {
       },
     });
 
+    void this.keepAwake(false);
     if (result.status === "done") {
       this.plotPenDown = false;
       this.checkpoint = null;
@@ -655,8 +747,10 @@ export class Session {
         this.playhead = 0;
         this.plotProgress = { stroke: 0, s: 0 };
         this.run = { state: "idle", message: `Sheet ${done} of ${n} done. Load a fresh sheet, then plot sheet ${done + 1}.` };
+        this.notify(`Sheet ${done} of ${n} done`, "Load a fresh sheet, then plot the next one.");
       } else {
         this.run = { state: "idle", message: n > 1 ? `All ${n} sheets done.` : "Plot finished." };
+        this.notify("Plot finished", this.doc?.name ?? "");
         this.plotProgress = { stroke: base.strokes.length, s: 0 };
         this.playhead = base.duration;
       }
@@ -672,11 +766,13 @@ export class Session {
       const why =
         result.reason === "button" ? "Paused by the plotter's button." : result.reason === "pen-change" ? "Stopped at a pen change." : "Paused.";
       this.run = { state: "paused", message: why };
+      if (result.reason === "button") this.notify("Plot paused", why);
     } else {
       this.run = {
         state: "error",
         message: `Stopped: ${msg(result.error)} Progress is saved. Reconnect, then press Resume.`,
       };
+      this.notify("Plot stopped", msg(result.error));
     }
   }
 

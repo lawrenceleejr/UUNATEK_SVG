@@ -19,11 +19,20 @@
     pen: Pt | null;
     penDown: boolean;
     showTravel: boolean;
+    /** Paper colour (#rrggbb). */
+    paperColor?: string;
+    /** Realistic ink: lines at true nib width, overlapping like ink. */
+    inkPreview?: boolean;
+    /** Nib width in mm for stroke k (ink preview). */
+    nibWidth?: (k: number) => number;
     /** Content centred on the paper (e.g. the empty-state prompt). */
     children?: Snippet;
   }
 
-  let { job, paper, margin, travel, progress, pen, penDown, showTravel, children }: Props = $props();
+  let {
+    job, paper, margin, travel, progress, pen, penDown, showTravel,
+    paperColor = "#f4f1e8", inkPreview = false, nibWidth = () => 0.4, children,
+  }: Props = $props();
   let paperCenter = $state({ x: 0, y: 0 });
 
   let host: HTMLDivElement;
@@ -45,11 +54,17 @@
   }
   const TRAVEL = "rgba(124, 146, 178, 0.5)";
 
-  function inkColor(c: string): string {
-    if (!c) return "#1a1a1a";
+  function lum(c: string): number {
     const n = parseInt(c.slice(1), 16);
-    const lum = 0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255);
-    return lum > 200 ? "#1a1a1a" : c;
+    return 0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255);
+  }
+  const darkPaper = $derived(lum(paperColor) < 110);
+
+  /** Ink colour, swapped for a contrasting one if it would vanish into the paper. */
+  function inkColor(c: string): string {
+    if (!c) return darkPaper ? "#f2f2ee" : "#1a1a1a";
+    const d = Math.abs(lum(c) - lum(paperColor));
+    return d < 45 ? (darkPaper ? "#f2f2ee" : "#1a1a1a") : c;
   }
 
   function computeView() {
@@ -99,9 +114,17 @@
     g.lineTo(b.pt.x, b.pt.y);
   }
 
-  function drawRange(g: CanvasRenderingContext2D, j: Job, from: { stroke: number; s: number }, to: { stroke: number; s: number }, color: (k: number) => string) {
+  function drawRange(
+    g: CanvasRenderingContext2D,
+    j: Job,
+    from: { stroke: number; s: number },
+    to: { stroke: number; s: number },
+    color: (k: number) => string,
+    width?: (k: number) => number,
+  ) {
     const n = j.strokes.length;
     let cur = "";
+    let curW = -1;
     let open = false;
     for (let k = from.stroke; k <= Math.min(to.stroke, n - 1); k++) {
       const len = j.cum[k][j.cum[k].length - 1];
@@ -109,11 +132,14 @@
       const s1 = k === to.stroke ? Math.min(to.s, len) : len;
       if (s1 <= s0) continue;
       const c = color(k);
-      if (c !== cur) {
+      const w = width ? width(k) : curW;
+      if (c !== cur || w !== curW) {
         if (open) g.stroke();
         g.strokeStyle = c;
+        if (width) g.lineWidth = w;
         g.beginPath();
         cur = c;
+        curW = w;
         open = true;
       }
       tracePart(g, j, k, s0, s1);
@@ -132,7 +158,7 @@
     g.strokeRect(0, 0, travel.w, travel.h);
     g.setLineDash([]);
     // Paper
-    g.fillStyle = "#f4f1e8";
+    g.fillStyle = paperColor;
     g.fillRect(paper.x, paper.y, paper.w, paper.h);
     if (margin > 0) {
       g.setLineDash([2 * px, 3 * px]);
@@ -168,7 +194,11 @@
     }
     // Pending ink
     g.lineWidth = Math.max(0.8 * px, 0.3);
-    drawRange(g, job, { stroke: 0, s: 0 }, { stroke: job.strokes.length, s: 0 }, (k) => pendingColor(job!.strokes[k].color));
+    drawRange(
+      g, job, { stroke: 0, s: 0 }, { stroke: job.strokes.length, s: 0 },
+      (k) => pendingColor(job!.strokes[k].color),
+      inkPreview ? (k) => Math.max(nibWidth(k), 0.8 * px) : undefined,
+    );
   }
 
   function resetInk() {
@@ -184,7 +214,12 @@
     if (behind) resetInk();
     const g = ctxFor(ink!);
     g.lineWidth = Math.max(1.3 / view.s, 0.4);
-    drawRange(g, job, inkDone, progress, (k) => inkColor(job!.strokes[k].color));
+    if (inkPreview) {
+      // Real ink is slightly translucent where strokes overlap.
+      g.globalAlpha = 0.88;
+      drawRange(g, job, inkDone, progress, (k) => inkColor(job!.strokes[k].color), (k) => Math.max(nibWidth(k), 0.6 / view.s));
+      g.globalAlpha = 1;
+    } else drawRange(g, job, inkDone, progress, (k) => inkColor(job!.strokes[k].color));
     inkDone = { ...progress };
   }
 
@@ -194,7 +229,12 @@
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.clearRect(0, 0, canvas.width, canvas.height);
     if (base) g.drawImage(base, 0, 0);
-    if (ink) g.drawImage(ink, 0, 0);
+    if (ink) {
+      // On light paper ink darkens what's under it, like the real thing.
+      g.globalCompositeOperation = inkPreview && !darkPaper ? "multiply" : "source-over";
+      g.drawImage(ink, 0, 0);
+      g.globalCompositeOperation = "source-over";
+    }
     if (pen) {
       const x = (view.ox + pen.x * view.s) * size.dpr;
       const y = (view.oy + pen.y * view.s) * size.dpr;
@@ -211,7 +251,7 @@
 
   // Rebuild static layer when geometry/view changes.
   $effect(() => {
-    void [job, paper.x, paper.y, paper.w, paper.h, margin, travel.w, travel.h, showTravel, size.w, size.h, size.dpr];
+    void [job, paper.x, paper.y, paper.w, paper.h, margin, travel.w, travel.h, showTravel, size.w, size.h, size.dpr, paperColor, inkPreview, nibWidth];
     untrack(() => {
       computeView();
       buildBase();

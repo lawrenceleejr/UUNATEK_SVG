@@ -9,6 +9,15 @@
   import Slider from "./ui/Slider.svelte";
   import Timeline from "./ui/Timeline.svelte";
   import { posterSize } from "./core/sheets";
+  import { FONTS } from "./core/fonts";
+
+  const PAPERS: [string, string][] = [
+    ["White", "#ffffff"],
+    ["Cream", "#f4f1e8"],
+    ["Kraft", "#c8a77e"],
+    ["Grey", "#8d9093"],
+    ["Black", "#1c1c1e"],
+  ];
 
   const S = new Session();
 
@@ -19,6 +28,22 @@
 
   onMount(() => {
     void S.restore();
+    const vis = () => S.onVisibility();
+    document.addEventListener("visibilitychange", vis);
+    return () => document.removeEventListener("visibilitychange", vis);
+  });
+
+  // Fetch single-line fonts when the document has text that needs them.
+  $effect(() => {
+    if (S.imported.drawing?.text.missingFonts.length) void S.ensureFonts();
+  });
+
+  const nibWidth = $derived.by(() => {
+    const j = S.viewJob;
+    const global = S.opts.penWidth;
+    const pens = S.opts.groupPens;
+    void pens;
+    return (k: number) => (j ? S.groupPen(j.group[k] ?? "").width ?? global : global);
   });
 
   // Persist settings whenever they change.
@@ -129,6 +154,9 @@
       pen={S.viewPen.pt}
       penDown={S.viewPen.down}
       showTravel={S.opts.showTravel}
+      paperColor={S.opts.paperColor}
+      inkPreview={S.opts.inkPreview}
+      {nibWidth}
     >
       {#if !S.doc}
         <div class="empty">
@@ -162,6 +190,16 @@
     </div>
     <input bind:this={fileInput} type="file" accept=".svg,image/svg+xml" hidden onchange={(e) => openFile((e.target as HTMLInputElement).files?.[0])} />
     {#each drawing?.warnings ?? [] as w}<p class="note accent">{w}</p>{/each}
+    {#if drawing && drawing.text.count > 0}
+      <label class="field">
+        <span>Text font <span class="muted small">· {drawing.text.count} text{drawing.text.count > 1 ? "s" : ""}</span></span>
+        <select bind:value={S.opts.textFont} disabled={S.locked}>
+          <option value="auto">Match the SVG</option>
+          {#each FONTS as f}<option value={f.id}>{f.name}</option>{/each}
+        </select>
+      </label>
+      {#if drawing.text.missingFonts.length}<p class="note muted">Loading fonts…</p>{/if}
+    {/if}
     {#if job}
       {@const d = fmtLen(job.drawLen)}
       {@const u = fmtLen(job.travelLen)}
@@ -207,6 +245,9 @@
       <Slider label="Ink settle" bind:value={S.machine.penDownSettleMs} min={0} max={1000} step={10} unit="ms"
         hint="Pause after the pen touches down, so ink starts flowing." />
       <Slider label="Passes" bind:value={S.opts.passes} min={1} max={5} unit="×" disabled={S.locked} hint="Draw every line more than once for faint pens." />
+      <Slider label="Pen width" bind:value={S.opts.penWidth} min={0.05} max={3} step={0.05} digits={2} unit="mm"
+        hint="Nib width, for the ink preview." />
+      <label class="check"><input type="checkbox" bind:checked={S.opts.inkPreview} /> Realistic ink preview</label>
       <details>
         <summary>Motion details</summary>
         <Num label="Acceleration, drawing" bind:value={S.motion.accelDown} unit="mm/s²" min={50} max={10000} step={50} />
@@ -260,6 +301,16 @@
           <option value={0}>0°</option><option value={90}>90°</option><option value={180}>180°</option><option value={270}>270°</option>
         </select>
       </label>
+      <div class="field">
+        <span>Paper colour</span>
+        <span class="papers">
+          {#each PAPERS as [name, c]}
+            <button class="paper" class:on={S.opts.paperColor === c} style="background:{c}" title={name} aria-label="{name} paper"
+              onclick={() => (S.opts.paperColor = c)}></button>
+          {/each}
+          <input type="color" aria-label="Custom paper colour" bind:value={S.opts.paperColor} />
+        </span>
+      </div>
       <label class="check"><input type="checkbox" bind:checked={S.layout.clip} /> Clip to paper</label>
       <label class="check"><input type="checkbox" bind:checked={S.opts.showTravel} /> Show pen-up travel</label>
       <details>
@@ -322,6 +373,8 @@
                     bind:value={() => cfg.machine.penDownSettleMs, (v) => S.setGroupPen(g.key, { penDownSettleMs: v, preset: undefined })} />
                   <Slider label="Passes" min={1} max={5} unit="×" disabled={S.locked}
                     bind:value={() => pen.passes ?? S.opts.passes, (v) => S.setGroupPen(g.key, { passes: v })} />
+                  <Slider label="Pen width" min={0.05} max={3} step={0.05} digits={2} unit="mm"
+                    bind:value={() => pen.width ?? S.opts.penWidth, (v) => S.setGroupPen(g.key, { width: v })} />
                   {#if custom}<button class="link small" onclick={() => S.clearGroupPen(g.key)}>Use the main pen settings</button>{/if}
                 </div>
               {/if}
@@ -393,6 +446,14 @@
 
     <!-- Setup -->
     <h2>Setup</h2>
+    <label class="check">
+      <input type="checkbox" bind:checked={S.opts.notify} onchange={() => S.opts.notify && S.enableNotifications()} />
+      Notify me when the plotter needs me
+    </label>
+    <p class="note muted">
+      Pen changes, finished sheets, pauses and errors. The screen stays awake while plotting as long as this tab is visible
+      (another window can be on top).
+    </p>
     <details>
       <summary>Move the pen &amp; set home</summary>
       <fieldset disabled={S.plotting || !connected}>
@@ -466,7 +527,9 @@
         <button onclick={() => S.continueAfterPenChange(false)}>Stop here</button>
       {:else if S.plotting}
         <button class="primary" disabled={S.run.state === "pausing"} onclick={() => S.pause()}>Pause</button>
-        <span class="msg muted">{S.run.state === "pausing" ? "Pausing…" : "Plotting · the plotter's button also pauses"}</span>
+        <span class="msg muted">
+          {S.run.state === "pausing" ? "Pausing…" : "Plotting · the plotter's button also pauses"}{#if S.awake} · keeping the screen awake{/if}
+        </span>
       {:else}
         {#if resumable}
           <button class="primary" disabled={!connected || S.machineBusy} onclick={() => S.resume(true)}>
@@ -738,6 +801,30 @@
   }
   .cleanup {
     margin-top: 0.7rem;
+  }
+  .papers {
+    display: inline-flex;
+    gap: 0.3rem;
+    align-items: center;
+  }
+  .paper {
+    width: 1.1rem;
+    height: 1.1rem;
+    padding: 0;
+    border-radius: 2px;
+    border: 1px solid var(--line);
+  }
+  .paper.on {
+    outline: 1px solid var(--text);
+    outline-offset: 2px;
+  }
+  input[type="color"] {
+    width: 1.3rem;
+    height: 1.3rem;
+    padding: 0;
+    border: none;
+    background: none;
+    cursor: pointer;
   }
   .cleanup .small {
     margin-left: auto;
