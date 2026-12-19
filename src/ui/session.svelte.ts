@@ -162,7 +162,9 @@ export class Session {
   /** Key identifying document + plan-affecting settings, for checkpoints. */
   planKey = $derived.by(() =>
     this.doc
-      ? hash(this.doc.text + JSON.stringify([this.layout, this.motion, this.opts.groupBy, this.opts.reorder, this.opts.reverse, this.opts.disabledGroups, this.opts.tolerance, this.opts.passes, this.machine.penDownSettleMs]))
+      ? // Only settings that change *which lines are drawn, in what order* — speed and
+        // pen settings may change between pause and resume.
+        hash(this.doc.text + JSON.stringify([this.layout, this.opts.groupBy, this.opts.reorder, this.opts.reverse, this.opts.disabledGroups, this.opts.tolerance, this.opts.passes]))
       : "",
   );
 
@@ -196,7 +198,7 @@ export class Session {
 
   // ---- derived view state ----
   plotting = $derived(this.run.state === "plotting" || this.run.state === "pausing" || this.run.state === "penchange");
-  /** Lock settings that change the plan while a plot is running or paused mid-way. */
+  /** Lock settings that change the drawing (geometry/order) while a plot is running or paused mid-way. */
   locked = $derived(this.plotting || this.run.state === "paused");
 
   viewJob = $derived(this.locked && this.activeJob ? this.activeJob : this.job);
@@ -217,7 +219,7 @@ export class Session {
   });
 
   groupLabel(k: string): string {
-    if (this.groupBy === "color") return k || "no colour";
+    if (this.groupBy === "color") return k ? `${colorName(k)} ${k}` : "no colour";
     if (this.groupBy === "layer") return k || "(no layer)";
     return k || "all";
   }
@@ -242,8 +244,14 @@ export class Session {
         const t = this.plotter?.transport;
         if (t instanceof WebSerialTransport && t.port === e.target) this.onLost();
       });
+      // Auto-connect to a previously granted port, preferring the EBB's USB ID.
       const ports = await navigator.serial.getPorts();
-      if (ports.length) void this.connectPort(ports[0]);
+      const ebbPort = ports.find((p) => {
+        const i = p.getInfo();
+        return i.usbVendorId === 0x04d8 && i.usbProductId === 0xfd92;
+      });
+      const pick = ebbPort ?? (ports.length === 1 ? ports[0] : undefined);
+      if (pick) void this.connectPort(pick);
     }
   }
 
@@ -379,6 +387,7 @@ export class Session {
     this.machineBusy = true;
     try {
       p.machine = $state.snapshot(this.machine);
+      await p.applyServo();
       await fn(p);
     } catch (e) {
       this.conn = { ...this.conn, error: msg(e) };
@@ -573,6 +582,32 @@ export class Session {
     if (!cp || !j) return 0;
     return timeAt(j, cp.stroke, cp.s);
   }
+}
+
+const NAMED_COLOURS: [string, number, number, number][] = [
+  ["Black", 0, 0, 0], ["Grey", 128, 128, 128], ["White", 255, 255, 255], ["Red", 210, 30, 30],
+  ["Orange", 240, 140, 20], ["Yellow", 240, 220, 40], ["Green", 30, 150, 60], ["Teal", 0, 128, 128],
+  ["Cyan", 0, 200, 220], ["Blue", 30, 70, 220], ["Navy", 0, 0, 128], ["Purple", 128, 40, 160],
+  ["Pink", 240, 120, 180], ["Brown", 130, 80, 40],
+];
+
+/** Nearest friendly name for a #rrggbb colour. */
+export function colorName(hex: string): string {
+  const n = parseInt(hex.slice(1), 16);
+  if (!/^#[0-9a-f]{6}$/i.test(hex)) return hex;
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  let best = "";
+  let bd = Infinity;
+  for (const [name, R, G, B] of NAMED_COLOURS) {
+    const d = (r - R) ** 2 * 0.3 + (g - G) ** 2 * 0.59 + (b - B) ** 2 * 0.11;
+    if (d < bd) {
+      bd = d;
+      best = name;
+    }
+  }
+  return best;
 }
 
 function msg(e: unknown): string {

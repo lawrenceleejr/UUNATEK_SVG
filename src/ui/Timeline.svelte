@@ -61,6 +61,7 @@
       g.fillStyle = (i + 0.5) * bw <= xT ? "#e9e5db" : "#4a4740";
       g.fillRect(i * bw, top + bh - h, Math.max(1, bw - 0.5), h);
     }
+    if (!job) return;
     // baseline
     g.fillStyle = "#45423c";
     g.fillRect(0, top + bh + 0.5, w, 1);

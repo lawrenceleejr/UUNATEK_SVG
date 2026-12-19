@@ -176,7 +176,8 @@
 
     <!-- Pen & speed -->
     <h2>Pen &amp; speed</h2>
-    <fieldset disabled={S.locked}>
+    {#if S.run.state === "paused"}<p class="note muted">Paused: speed and pen changes apply when you resume.</p>{/if}
+    <fieldset disabled={S.plotting}>
       <div class="chips" role="group" aria-label="Pen presets">
         {#each Object.entries(PRESETS) as [key, p]}
           <button class="chip" class:on={presetMatches(key)} onclick={() => S.applyPreset(key)}>{p.label}</button>
@@ -193,7 +194,7 @@
       <Slider label="Lift height" bind:value={S.machine.penUpPct} min={0} max={100} unit="%" hint="Pen-up position. Higher clears bumpy paper." />
       <Slider label="Ink settle" bind:value={S.machine.penDownSettleMs} min={0} max={1000} step={10} unit="ms"
         hint="Pause after the pen touches down, so ink starts flowing." />
-      <Slider label="Passes" bind:value={S.opts.passes} min={1} max={5} unit="×" hint="Draw every line more than once for faint pens." />
+      <Slider label="Passes" bind:value={S.opts.passes} min={1} max={5} unit="×" disabled={S.locked} hint="Draw every line more than once for faint pens." />
       <details>
         <summary>Motion details</summary>
         <Num label="Acceleration, drawing" bind:value={S.motion.accelDown} unit="mm/s²" min={50} max={10000} step={50} />
@@ -203,9 +204,9 @@
         <Num label="Pen raise time" bind:value={S.machine.penRaiseFullMs} unit="ms" min={0} max={2000} step={10} title="Time to sweep the full 0–100 % range." />
         <Num label="Pen lower time" bind:value={S.machine.penLowerFullMs} unit="ms" min={0} max={2000} step={10} />
         <Num label="Join gaps under" bind:value={S.motion.joinTol} unit="mm" min={0} max={2} step={0.01} />
-        <Num label="Curve tolerance" bind:value={S.opts.tolerance} unit="mm" min={0.002} max={0.5} step={0.005} />
-        <label class="check"><input type="checkbox" bind:checked={S.opts.reorder} /> Optimise drawing order</label>
-        <label class="check"><input type="checkbox" bind:checked={S.opts.reverse} /> Allow reversing strokes</label>
+        <Num label="Curve tolerance" bind:value={S.opts.tolerance} unit="mm" min={0.002} max={0.5} step={0.005} disabled={S.locked} />
+        <label class="check"><input type="checkbox" bind:checked={S.opts.reorder} disabled={S.locked} /> Optimise drawing order</label>
+        <label class="check"><input type="checkbox" bind:checked={S.opts.reverse} disabled={S.locked} /> Allow reversing strokes</label>
         <label class="check"><input type="checkbox" bind:checked={S.motion.returnHome} /> Return home when done</label>
         <button class="link small" onclick={() => (S.motion = { ...DEFAULT_MOTION })}>Reset motion</button>
       </details>
@@ -357,7 +358,7 @@
     <Timeline job={S.viewJob} t={S.playhead} disabled={S.locked} onscrub={(t) => S.scrub(t)} />
     <div class="controls">
       <span class="clock mono">
-        {fmtTime(S.playhead)}<span class="muted"> / {fmtTime(job?.duration ?? 0)}</span>
+        {fmtTime(S.playhead)}&thinsp;<span class="muted">/&thinsp;{fmtTime(job?.duration ?? 0)}</span>
         {#if job}<span class="pct muted">{pctDone}%</span>{/if}
       </span>
 

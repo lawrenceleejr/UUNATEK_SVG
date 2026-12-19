@@ -51,6 +51,11 @@ interface Style {
 
 type Rule = { sel: string; decl: Style };
 
+/** Snapshot of an element's children (live collections can be O(n) per index access). */
+function kids(el: El): El[] {
+  return Array.from(el.children);
+}
+
 function nameOf(el: El): string {
   const n = (el.localName || el.tagName || "").toLowerCase();
   const i = n.indexOf(":");
@@ -257,7 +262,7 @@ export function importSvg(text: string, opts: ImportOptions = {}): Drawing {
     const id = el.getAttribute("id");
     if (id) ids.set(id, el);
     if (nameOf(el) === "style") rules.push(...parseCss((el as any).textContent || ""));
-    for (let i = 0; i < el.children.length; i++) index(el.children[i]);
+    for (const c of kids(el)) index(c);
   })(root);
 
   // Page size
@@ -312,7 +317,7 @@ export function importSvg(text: string, opts: ImportOptions = {}): Drawing {
         lay = el.getAttribute("inkscape:label") || el.getAttribute("id") || `Layer ${layers.length + 1}`;
         if (!layers.includes(lay)) layers.push(lay);
       }
-      for (let i = 0; i < el.children.length; i++) walk(el.children[i], local, st, lay, depth + 1, useStack);
+      for (const c of kids(el)) walk(c, local, st, lay, depth + 1, useStack);
       return;
     }
     if (tag === "svg") {
@@ -323,7 +328,7 @@ export function importSvg(text: string, opts: ImportOptions = {}): Drawing {
       const h = parseLength(el.getAttribute("height"), vh) ?? vh;
       const nvb = parseViewBox(el.getAttribute("viewBox"));
       const nm = mul(local, mul(translate(x, y), nvb ? viewBoxMatrix(nvb, w, h, el.getAttribute("preserveAspectRatio")) : IDENTITY));
-      for (let i = 0; i < el.children.length; i++) walk(el.children[i], nm, st, layer, depth + 1, useStack);
+      for (const c of kids(el)) walk(c, nm, st, layer, depth + 1, useStack);
       return;
     }
     if (tag === "use") {
@@ -337,7 +342,7 @@ export function importSvg(text: string, opts: ImportOptions = {}): Drawing {
         const w = parseLength(el.getAttribute("width"), vw) ?? (svb ? svb[2] : vw);
         const h = parseLength(el.getAttribute("height"), vh) ?? (svb ? svb[3] : vh);
         const sm = mul(um, svb ? viewBoxMatrix(svb, w, h, ref.getAttribute("preserveAspectRatio")) : IDENTITY);
-        for (let i = 0; i < ref.children.length; i++) walk(ref.children[i], sm, st, layer, depth + 1, next);
+        for (const c of kids(ref)) walk(c, sm, st, layer, depth + 1, next);
       } else walk(ref, um, st, layer, depth + 1, next);
       return;
     }
@@ -355,7 +360,7 @@ export function importSvg(text: string, opts: ImportOptions = {}): Drawing {
     for (const pts of flattenSubpaths(subs, full, tol)) strokes.push({ pts, layer, color });
   };
 
-  for (let i = 0; i < root.children.length; i++) walk(root.children[i], IDENTITY, {}, "", 1, new Set());
+  for (const c of kids(root)) walk(c, IDENTITY, {}, "", 1, new Set());
 
   if (counts.text)
     warnings.push(

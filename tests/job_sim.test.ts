@@ -217,3 +217,25 @@ describe("plotting on the simulated EBB", () => {
     expect(p.pos).toEqual({ x: 10, y: 5 });
   });
 });
+
+describe("audit regressions", () => {
+  it("sends current servo heights and lifts the pen at the start of every run", async () => {
+    const { sim, p } = await connect();
+    p.machine = { ...M, penDownPct: 10 };
+    const j = buildJob({ strokes: [S([[0, 0], [5, 0]])], group: [""] }, p.machine, MO);
+    sim.log.length = 0;
+    await p.run(j);
+    const i4 = sim.log.findIndex((l) => l.startsWith("SC,5,"));
+    const iUp = sim.log.findIndex((l) => l.startsWith("SP,1"));
+    const iMove = sim.log.findIndex((l) => l.startsWith("SM,"));
+    expect(sim.log[i4]).toBe(`SC,5,${Math.round(M.servoMin + (M.servoMax - M.servoMin) * 0.1)}`);
+    expect(i4).toBeLessThan(iMove);
+    expect(iUp).toBeLessThan(iMove);
+  });
+
+  it("rejects a board that is not an EBB", async () => {
+    const sim = new SimTransport({ firmware: "Grbl 1.1h ['$' for help]" });
+    await sim.open();
+    await expect(new Plotter(sim, M).init()).rejects.toThrow(/EBB/);
+  });
+});

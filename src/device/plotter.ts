@@ -144,6 +144,11 @@ export class Plotter {
     const every = hooks.buttonEvery ?? 25;
     try {
       if (!this.engaged) await this.engage();
+      // Servo heights may have changed since connect (pressure / lift sliders).
+      await this.applyServo();
+      // Always start with the pen up: the servo may have powered down (EBB SR timeout)
+      // or been moved by hand since we last knew its state.
+      await this.pen(true);
       // QB reports presses since the last query: clear any stale press first.
       if (every > 0) await this.ebb.buttonPressed().catch(() => false);
       for (let i = 0; i < job.cmds.length; i++) {
@@ -160,6 +165,8 @@ export class Plotter {
           last = i;
           const go = hooks.onPenChange ? await hooks.onPenChange(c.message ?? "Change pen", i) : true;
           if (!go) return { status: "paused", lastIdx: last, reason: "pen-change" };
+          // The user may have bumped the pen holder or the servo may have powered down.
+          await this.pen(true);
           continue;
         }
         // Long moves can legitimately block for their full duration plus the queued one.
