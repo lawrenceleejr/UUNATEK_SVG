@@ -1,0 +1,74 @@
+[
+ {
+  "id": "ems_allure",
+  "name": "EMS Allure"
+ },
+ {
+  "id": "ems_elfin",
+  "name": "EMS Elfin"
+ },
+ {
+  "id": "ems_felix",
+  "name": "EMS Felix"
+ },
+ {
+  "id": "ems_nixish",
+  "name": "EMS Nixish"
+ },
+ {
+  "id": "ems_nixish_italic",
+  "name": "EMS Nixish Italic"
+ },
+ {
+  "id": "ems_osmotron",
+  "name": "EMS Osmotron"
+ },
+ {
+  "id": "ems_readability",
+  "name": "EMS Readability"
+ },
+ {
+  "id": "ems_readability_italic",
+  "name": "EMS Readability Italic"
+ },
+ {
+  "id": "ems_tech",
+  "name": "EMS Tech"
+ },
+ {
+  "id": "hershey_goth_english",
+  "name": "Hershey Goth English"
+ },
+ {
+  "id": "hershey_sans_1",
+  "name": "Hershey Sans 1"
+ },
+ {
+  "id": "hershey_sans_med",
+  "name": "Hershey Sans Med"
+ },
+ {
+  "id": "hershey_script_1",
+  "name": "Hershey Script 1"
+ },
+ {
+  "id": "hershey_script_med",
+  "name": "Hershey Script Med"
+ },
+ {
+  "id": "hershey_serif_bold",
+  "name": "Hershey Serif Bold"
+ },
+ {
+  "id": "hershey_serif_bold_italic",
+  "name": "Hershey Serif Bold Italic"
+ },
+ {
+  "id": "hershey_serif_med",
+  "name": "Hershey Serif Med"
+ },
+ {
+  "id": "hershey_serif_med_italic",
+  "name": "Hershey Serif Med Italic"
+ }
+]

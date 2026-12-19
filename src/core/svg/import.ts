@@ -7,6 +7,7 @@
  * Text is not converted (convert it to paths first). We report that as a warning.
  */
 import type { Fill, Pt, Stroke } from "../geom";
+import type { FontData } from "../fonts";
 import { flattenSubpaths, parsePath, type SubPath } from "./pathdata";
 import { IDENTITY, mul, parseTransform, scale, translate, type Mat } from "./transform";
 
@@ -20,6 +21,8 @@ export interface Drawing {
   warnings: string[];
   /** Filled regions in paint order (only elements whose fill isn't "none"). */
   fills: Fill[];
+  /** Text elements found, and single-line fonts that still need loading to draw them. */
+  text: { count: number; missingFonts: string[] };
 }
 
 export interface ImportOptions {
@@ -27,6 +30,11 @@ export interface ImportOptions {
   tolerance?: number;
   /** DOMParser constructor (defaults to the global one). */
   DOMParser?: { new (): { parseFromString(s: string, type: string): any } };
+  /**
+   * Single-line font for SVG text. Return the font id to use and its data if loaded.
+   * Without this, text is skipped with a warning.
+   */
+  fontFor?: (family: string, italic: boolean, bold: boolean) => { id: string; data: FontData | undefined };
 }
 
 const PX_PER_MM = 96 / 25.4;
@@ -36,6 +44,8 @@ interface El {
   localName?: string;
   tagName: string;
   children: ArrayLike<El>;
+  childNodes?: ArrayLike<{ nodeType: number; textContent: string | null }>;
+  textContent?: string | null;
   getAttribute(name: string): string | null;
 }
 
@@ -50,9 +60,19 @@ interface Style {
   stroke?: string;
   fill?: string;
   "fill-rule"?: string;
+  "font-size"?: string;
+  "font-family"?: string;
+  "font-style"?: string;
+  "font-weight"?: string;
+  "text-anchor"?: string;
+  "letter-spacing"?: string;
+  font?: string;
 }
 
-const STYLE_PROPS = ["display", "visibility", "stroke", "fill", "fill-rule"] as const;
+const STYLE_PROPS = [
+  "display", "visibility", "stroke", "fill", "fill-rule",
+  "font-size", "font-family", "font-style", "font-weight", "text-anchor", "letter-spacing", "font",
+] as const;
 
 type Rule = { sel: string; decl: Style };
 
@@ -156,6 +176,13 @@ export function normColor(v: string | undefined): string {
     return "#" + c.map((n) => n.toString(16).padStart(2, "0")).join("");
   }
   return v;
+}
+
+/** First number of a list attribute (x="10 20 30" → 10). */
+function firstNum(v: string | null, ref: number): number | null {
+  if (v == null) return null;
+  const t = v.trim().split(/[\s,]+/)[0];
+  return t ? parseLength(t, ref) : null;
 }
 
 function num(el: El, a: string, ref = 0): number {
@@ -308,6 +335,112 @@ export function importSvg(text: string, opts: ImportOptions = {}): Drawing {
     return st;
   };
 
+  const missingFonts = new Set<string>();
+  let textSkipped = 0;
+
+  /** Lay out a <text> element (with <tspan>s) as single-line glyph polylines, in mm. */
+  const layoutText = (el: El, st: Style, full: Mat): Pt[][] => {
+    if (!opts.fontFor) {
+      textSkipped++;
+      return [];
+    }
+    interface Run { text: string; st: Style }
+    interface Chunk { x: number; y: number; runs: Run[] }
+    const chunks: Chunk[] = [];
+    let cx = firstNum(el.getAttribute("x"), vw) ?? 0;
+    let cy = firstNum(el.getAttribute("y"), vh) ?? 0;
+    let cur: Chunk = { x: cx, y: cy, runs: [] };
+    chunks.push(cur);
+    const visit = (node: El, nst: Style) => {
+      const nodes = node.childNodes ? Array.from(node.childNodes) : [];
+      for (const n of nodes) {
+        if (n.nodeType === 3) {
+          const t = (n.textContent ?? "").replace(/\s+/g, " ");
+          if (t) cur.runs.push({ text: t, st: nst });
+        } else if (n.nodeType === 1) {
+          const c = n as unknown as El;
+          if (nameOf(c) !== "tspan" && nameOf(c) !== "a") continue;
+          const own = styleOf(c);
+          if (own.display === "none") continue;
+          const cst = { ...nst, ...own };
+          const ax = firstNum(c.getAttribute("x"), vw);
+          const ay = firstNum(c.getAttribute("y"), vh);
+          const dx = firstNum(c.getAttribute("dx"), vw) ?? 0;
+          const dy = firstNum(c.getAttribute("dy"), vh) ?? 0;
+          if (ax != null || ay != null || dx || dy) {
+            // New text chunk: absolutely positioned (e.g. Inkscape lines) or shifted from
+            // where the previous text ended.
+            cx = ax ?? cur.x + chunkWidth(cur);
+            cy = ay ?? cur.y;
+            cur = { x: cx + dx, y: cy + dy, runs: [] };
+            chunks.push(cur);
+          }
+          visit(c, cst);
+        }
+      }
+    };
+    const fontOf = (s: Style) => {
+      const fam = s["font-family"] ?? /(?:^|\s)([^\s]+(?:\s*,\s*[^\s]+)*)$/.exec(s.font ?? "")?.[1] ?? "sans-serif";
+      const italic = /italic|oblique/i.test(s["font-style"] ?? s.font ?? "");
+      const wt = s["font-weight"] ?? "";
+      const bold = /bold|[6-9]00/i.test(wt);
+      const r = opts.fontFor!(fam, italic, bold);
+      if (!r.data) missingFonts.add(r.id);
+      return r.data;
+    };
+    const sizeOf = (s: Style) => {
+      let v = s["font-size"];
+      if (!v && s.font) v = /([\d.]+(?:px|pt|mm|em|%)?)/.exec(s.font)?.[1];
+      if (!v) return 16;
+      if (/em$/.test(v)) return parseFloat(v) * 16;
+      return parseLength(v, 16) ?? 16;
+    };
+    const runWidth = (r: Run) => {
+      const f = fontOf(r.st);
+      if (!f) return 0;
+      const k = sizeOf(r.st) / f.unitsPerEm;
+      const ls = parseLength(r.st["letter-spacing"] ?? "0") ?? 0;
+      let w = 0;
+      for (const ch of r.text) w += (f.glyphs[ch]?.[0] ?? f.defaultAdvance) * k + ls;
+      return w;
+    };
+    function chunkWidth(c: Chunk) {
+      return c.runs.reduce((a, r) => a + runWidth(r), 0);
+    }
+    visit(el, st);
+    // Trim chunk-leading/trailing spaces (xml:space="default").
+    for (const c of chunks) {
+      const rs = c.runs.filter((r) => r.text !== "");
+      if (rs.length) {
+        rs[0].text = rs[0].text.replace(/^ /, "");
+        rs[rs.length - 1].text = rs[rs.length - 1].text.replace(/ $/, "");
+      }
+      c.runs = rs;
+    }
+    const out: Pt[][] = [];
+    for (const c of chunks) {
+      if (!c.runs.length) continue;
+      const anchor = (c.runs[0].st["text-anchor"] ?? "start").trim();
+      const w = chunkWidth(c);
+      let x = anchor === "middle" ? c.x - w / 2 : anchor === "end" ? c.x - w : c.x;
+      for (const r of c.runs) {
+        const f = fontOf(r.st);
+        if (!f) continue;
+        const k = sizeOf(r.st) / f.unitsPerEm;
+        const ls = parseLength(r.st["letter-spacing"] ?? "0") ?? 0;
+        for (const ch of r.text) {
+          const g = f.glyphs[ch] ?? (ch === " " ? undefined : f.glyphs["?"]);
+          if (g && g[1]) {
+            const gm = mul(full, [k, 0, 0, -k, x, c.y]);
+            out.push(...flattenSubpaths(parsePath(g[1]), gm, tol));
+          }
+          x += (g?.[0] ?? f.defaultAdvance) * k + ls;
+        }
+      }
+    }
+    return out;
+  };
+
   const walk = (el: El, m: Mat, inh: Style, layer: string, depth: number, useStack: Set<El>) => {
     if (depth > 64) return;
     const tag = nameOf(el);
@@ -355,6 +488,13 @@ export function importSvg(text: string, opts: ImportOptions = {}): Drawing {
     }
     if (tag === "text") {
       counts.text = (counts.text || 0) + 1;
+      if (st.visibility === "hidden" || st.visibility === "collapse") return;
+      const full = mul(rootMat, local);
+      let color = normColor(st.stroke);
+      if (!color) color = normColor(st.fill ?? "#000000");
+      colorSet.add(color);
+      const shape = shapeIndex++;
+      for (const pts of layoutText(el, st, full)) strokes.push({ pts, layer, color, shape });
       return;
     }
     const subs = shapeToSubpaths(el, tag, vw, vh);
@@ -376,9 +516,18 @@ export function importSvg(text: string, opts: ImportOptions = {}): Drawing {
 
   for (const c of kids(root)) walk(c, IDENTITY, {}, "", 1, new Set());
 
-  if (counts.text)
+  if (textSkipped)
     warnings.push(
-      `${counts.text} text element(s) were skipped. In Inkscape use Path → Object to Path, then re-open.`,
+      `${textSkipped} text element(s) were skipped. In Inkscape use Path → Object to Path, then re-open.`,
     );
-  return { strokes, widthMm, heightMm, layers, colors: [...colorSet], warnings, fills };
+  return {
+    strokes,
+    widthMm,
+    heightMm,
+    layers,
+    colors: [...colorSet],
+    warnings,
+    fills,
+    text: { count: counts.text ?? 0, missingFonts: [...missingFonts] },
+  };
 }
