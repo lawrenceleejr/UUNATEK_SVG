@@ -106,3 +106,29 @@ describe("sweep order", () => {
     expect(d(out.strokes[0])).toBeLessThan(d(out.strokes[out.strokes.length - 1]));
   });
 });
+
+import { rotateSweep } from "../src/core/layout";
+describe("sweep follows the design's rotation", () => {
+  it("maps design directions to plotter directions", () => {
+    expect(rotateSweep("ltr", 0)).toBe("ltr");
+    expect(rotateSweep("ltr", 90)).toBe("ttb");
+    expect(rotateSweep("ttb", 90)).toBe("rtl");
+    expect(rotateSweep("ltr", 180)).toBe("rtl");
+    expect(rotateSweep("ltr", 270)).toBe("btt");
+    expect(rotateSweep("ttb", 270)).toBe("ltr");
+    expect(rotateSweep("out", 90)).toBe("out");
+  });
+
+  it("matches what layout() actually does to the drawing", () => {
+    // A design line pointing right (design +x); after layout, its direction on the plotter
+    // must equal the rotated sweep direction.
+    const vec = { ltr: [1, 0], rtl: [-1, 0], ttb: [0, 1], btt: [0, -1] } as const;
+    for (const rot of [0, 90, 180, 270] as const) {
+      const r = layout([S([[10, 20], [11, 20]])], 100, 50, { ...L, fit: "original", rotate: rot, offsetX: 0, offsetY: 0, clip: false });
+      const [a, b] = r.paperStrokes[0].pts;
+      const [ex, ey] = vec[rotateSweep("ltr", rot)];
+      expect(b.x - a.x).toBeCloseTo(ex);
+      expect(b.y - a.y).toBeCloseTo(ey);
+    }
+  });
+});

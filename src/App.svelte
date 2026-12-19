@@ -257,7 +257,7 @@
       </label>
       {#if S.opts.order !== "shortest" && S.opts.order !== "svg"}
         <Slider label="Sweep band" bind:value={S.opts.sweepBand} min={1} max={60} unit="mm"
-          hint="The page is drawn one band at a time. Narrower bands sweep more strictly but add pen-up travel." />
+          hint="Directions follow the design, turning with Rotate. The page is drawn one band at a time; narrower bands sweep more strictly but add pen-up travel." />
       {/if}
       <label class="check">
         <input type="checkbox" bind:checked={S.opts.dedupe} /> Remove overlapping lines

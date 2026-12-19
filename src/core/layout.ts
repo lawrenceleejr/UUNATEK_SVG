@@ -145,3 +145,18 @@ export function clipPolyline(pts: Pt[], x0: number, y0: number, x1: number, y1: 
   }
   return res;
 }
+
+type Dir4 = "ltr" | "rtl" | "ttb" | "btt";
+const DIR_VEC: Record<Dir4, [number, number]> = { ltr: [1, 0], rtl: [-1, 0], ttb: [0, 1], btt: [0, -1] };
+
+/**
+ * A sweep direction given relative to the design, as a direction on the plotter after the
+ * layout's rotation (same linear map as `layout`: 90° sends design +x to plotter +y).
+ */
+export function rotateSweep<S extends string>(sweep: S, rotate: LayoutSettings["rotate"]): S {
+  if (!(sweep in DIR_VEC)) return sweep; // "out", "none", …
+  let [dx, dy] = DIR_VEC[sweep as unknown as Dir4];
+  for (let r = 0; r < rotate; r += 90) [dx, dy] = [-dy, dx];
+  const hit = (Object.keys(DIR_VEC) as Dir4[]).find((k) => DIR_VEC[k][0] === dx && DIR_VEC[k][1] === dy)!;
+  return hit as unknown as S;
+}

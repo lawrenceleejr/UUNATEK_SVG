@@ -14,7 +14,7 @@ import {
   timeAt,
   type Job,
 } from "../core/job";
-import { PAGE_SIZES, type LayoutSettings } from "../core/layout";
+import { PAGE_SIZES, rotateSweep, type LayoutSettings } from "../core/layout";
 import { DEFAULT_MACHINE, DEFAULT_MOTION, solveDirections, supportsLM, type Dir, type MachineConfig, type MotionSettings } from "../core/machine";
 import { expandPasses, listGroups, orderStrokes, type GroupBy, type Sweep } from "../core/optimize";
 import { importSvg, type Drawing } from "../core/svg/import";
@@ -250,7 +250,8 @@ export class Session {
     const ord = expandPasses(
       orderStrokes([...L.strokes, ...extras], home, {
         reorder: this.opts.reorder && this.opts.order !== "svg",
-        sweep: this.opts.order === "shortest" || this.opts.order === "svg" ? "none" : this.opts.order,
+        // Directions are relative to the design, so they turn with the layout's rotation.
+        sweep: this.opts.order === "shortest" || this.opts.order === "svg" ? "none" : rotateSweep(this.opts.order, this.layout.rotate),
         sweepBand: this.opts.sweepBand,
         allowReverse: this.opts.reverse,
         groupBy: this.groupBy,
