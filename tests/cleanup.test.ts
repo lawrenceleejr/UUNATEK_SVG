@@ -1,0 +1,81 @@
+import { describe, expect, it } from "vitest";
+import { dedupe, occlude } from "../src/core/cleanup";
+import { polylineLength, type Stroke } from "../src/core/geom";
+import { parse } from "./helpers";
+
+const S = (pts: [number, number][], shape?: number): Stroke => ({ pts: pts.map(([x, y]) => ({ x, y })), layer: "", color: "", shape });
+const total = (ss: Stroke[]) => ss.reduce((a, s) => a + polylineLength(s.pts), 0);
+
+describe("dedupe", () => {
+  it("drops an exact duplicate, including reversed", () => {
+    const r = dedupe([S([[0, 0], [10, 0]]), S([[10, 0], [0, 0]]), S([[0, 0], [10, 0]])]);
+    expect(total(r.strokes)).toBeCloseTo(10);
+    expect(r.stats.removedMm).toBeCloseTo(20);
+  });
+
+  it("keeps only the new part of a partial overlap", () => {
+    const r = dedupe([S([[0, 0], [10, 0]]), S([[5, 0.01], [15, 0.01]])]);
+    expect(r.strokes).toHaveLength(2);
+    expect(r.strokes[1].pts[0].x).toBeCloseTo(10);
+    expect(r.strokes[1].pts[1].x).toBeCloseTo(15);
+  });
+
+  it("does not touch crossing or merely nearby lines", () => {
+    const r = dedupe([S([[0, 0], [10, 0]]), S([[5, -5], [5, 5]]), S([[0, 1], [10, 1]])]);
+    expect(total(r.strokes)).toBeCloseTo(30);
+  });
+
+  it("removes the shared edge of two adjacent squares", () => {
+    const a = S([[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]);
+    const b = S([[10, 0], [20, 0], [20, 10], [10, 10], [10, 0]]);
+    const r = dedupe([a, b]);
+    expect(total(r.strokes)).toBeCloseTo(70);
+  });
+
+  it("dedupes a circle drawn twice from the SVG", () => {
+    const d = parse(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="50mm" viewBox="0 0 50 50"><circle cx="25" cy="25" r="10"/><circle cx="25" cy="25" r="10"/></svg>`,
+    );
+    const before = total(d.strokes);
+    const r = dedupe(d.strokes);
+    expect(total(r.strokes)).toBeCloseTo(before / 2, 0);
+  });
+});
+
+describe("occlude", () => {
+  it("hides the part of a lower outline under a higher filled square", () => {
+    const d = parse(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="50mm" viewBox="0 0 50 50">
+        <rect x="0" y="0" width="10" height="10"/>
+        <rect x="5" y="5" width="10" height="10" fill="white"/>
+      </svg>`,
+    );
+    expect(d.fills).toHaveLength(2);
+    const r = occlude(d.strokes, d.fills);
+    // lower square loses 5 + 5 mm inside the upper one; upper square intact (40)
+    expect(total(r.strokes)).toBeCloseTo(40 + 30);
+    expect(r.stats.removedMm).toBeCloseTo(10);
+  });
+
+  it("respects fill='none' and even-odd holes", () => {
+    const d = parse(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="50mm" viewBox="0 0 50 50">
+        <path d="M0 5 L40 5"/>
+        <rect x="10" y="0" width="5" height="10" fill="none"/>
+        <path fill-rule="evenodd" d="M20 0 H40 V10 H20 Z M25 2 H35 V8 H25 Z"/>
+      </svg>`,
+    );
+    const r = occlude(d.strokes, d.fills);
+    const line = r.strokes.filter((s) => s.shape === 0);
+    // the horizontal line survives 0–20 and 25–35 (through the hole), hidden 20–25 and 35–40
+    expect(total(line)).toBeCloseTo(30);
+    expect(line).toHaveLength(2);
+  });
+
+  it("keeps a shape's own outline", () => {
+    const r = occlude([S([[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]], 0)], [
+      { shape: 0, rings: [[{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }, { x: 0, y: 10 }]], rule: "nonzero" },
+    ]);
+    expect(total(r.strokes)).toBeCloseTo(40);
+  });
+});

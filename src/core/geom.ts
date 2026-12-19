@@ -12,6 +12,15 @@ export interface Stroke {
   layer: string;
   /** Stroke colour (falls back to fill colour), normalised to #rrggbb, or "" if none. */
   color: string;
+  /** Paint-order index of the SVG element this came from (for hidden-line removal). */
+  shape?: number;
+}
+
+/** The filled area of one SVG element, used to hide lines painted underneath it. */
+export interface Fill {
+  shape: number;
+  rings: Pt[][];
+  rule: "nonzero" | "evenodd";
 }
 
 export interface BBox {

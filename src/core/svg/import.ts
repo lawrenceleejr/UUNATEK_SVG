@@ -6,7 +6,7 @@
  * <style> rules (type/class/id selectors), hidden elements and Inkscape layers.
  * Text is not converted (convert it to paths first). We report that as a warning.
  */
-import type { Pt, Stroke } from "../geom";
+import type { Fill, Pt, Stroke } from "../geom";
 import { flattenSubpaths, parsePath, type SubPath } from "./pathdata";
 import { IDENTITY, mul, parseTransform, scale, translate, type Mat } from "./transform";
 
@@ -18,6 +18,8 @@ export interface Drawing {
   layers: string[];
   colors: string[];
   warnings: string[];
+  /** Filled regions in paint order (only elements whose fill isn't "none"). */
+  fills: Fill[];
 }
 
 export interface ImportOptions {
@@ -47,7 +49,10 @@ interface Style {
   visibility?: string;
   stroke?: string;
   fill?: string;
+  "fill-rule"?: string;
 }
+
+const STYLE_PROPS = ["display", "visibility", "stroke", "fill", "fill-rule"] as const;
 
 type Rule = { sel: string; decl: Style };
 
@@ -97,7 +102,7 @@ function parseDecls(s: string): Style {
     if (i < 0) continue;
     const k = part.slice(0, i).trim().toLowerCase();
     const v = part.slice(i + 1).replace(/!important/i, "").trim();
-    if (k === "display" || k === "visibility" || k === "stroke" || k === "fill") st[k] = v;
+    if ((STYLE_PROPS as readonly string[]).includes(k)) st[k as (typeof STYLE_PROPS)[number]] = v;
   }
   return st;
 }
@@ -286,12 +291,14 @@ export function importSvg(text: string, opts: ImportOptions = {}): Drawing {
   const vh = vb ? vb[3] : hPx!;
 
   const strokes: Stroke[] = [];
+  const fills: Fill[] = [];
+  let shapeIndex = 0;
   const layers: string[] = [];
   const colorSet = new Set<string>();
 
   const styleOf = (el: El): Style => {
     const st: Style = {};
-    for (const k of ["display", "visibility", "stroke", "fill"] as const) {
+    for (const k of STYLE_PROPS) {
       const a = el.getAttribute(k);
       if (a != null) st[k] = a.trim();
     }
@@ -357,7 +364,14 @@ export function importSvg(text: string, opts: ImportOptions = {}): Drawing {
     let color = normColor(st.stroke);
     if (!color) color = normColor(st.fill ?? "#000000");
     colorSet.add(color);
-    for (const pts of flattenSubpaths(subs, full, tol)) strokes.push({ pts, layer, color });
+    const shape = shapeIndex++;
+    const polys = flattenSubpaths(subs, full, tol);
+    for (const pts of polys) strokes.push({ pts, layer, color, shape });
+    // SVG's default fill is black; lines have no area.
+    if (tag !== "line" && normColor(st.fill ?? "#000000") !== "") {
+      const rings = polys.filter((r) => r.length >= 3);
+      if (rings.length) fills.push({ shape, rings, rule: st["fill-rule"] === "evenodd" ? "evenodd" : "nonzero" });
+    }
   };
 
   for (const c of kids(root)) walk(c, IDENTITY, {}, "", 1, new Set());
@@ -366,5 +380,5 @@ export function importSvg(text: string, opts: ImportOptions = {}): Drawing {
     warnings.push(
       `${counts.text} text element(s) were skipped. In Inkscape use Path → Object to Path, then re-open.`,
     );
-  return { strokes, widthMm, heightMm, layers, colors: [...colorSet], warnings };
+  return { strokes, widthMm, heightMm, layers, colors: [...colorSet], warnings, fills };
 }
