@@ -16,7 +16,7 @@ import {
 } from "../core/job";
 import { PAGE_SIZES, type LayoutSettings } from "../core/layout";
 import { DEFAULT_MACHINE, DEFAULT_MOTION, solveDirections, supportsLM, type Dir, type MachineConfig, type MotionSettings } from "../core/machine";
-import { expandPasses, listGroups, orderStrokes, type GroupBy } from "../core/optimize";
+import { expandPasses, listGroups, orderStrokes, type GroupBy, type Sweep } from "../core/optimize";
 import { importSvg, type Drawing } from "../core/svg/import";
 import { dedupe, occlude, snapColors } from "../core/cleanup";
 import type { Stroke } from "../core/geom";
@@ -50,6 +50,10 @@ export interface Options {
   sheets: SheetSettings;
   /** Single-line font for SVG text: "auto" matches the SVG's font-family. */
   textFont: string;
+  /** Drawing order: shortest travel, a sweep across the page, or the SVG's own order. */
+  order: "shortest" | "svg" | Exclude<Sweep, "none">;
+  /** Band width for sweeps, mm. */
+  sweepBand: number;
   /** Desktop notifications when the plotter needs you. */
   notify: boolean;
   /** Realistic ink preview: nib width and paper colour. */
@@ -110,6 +114,8 @@ export const DEFAULT_OPTIONS: Options = {
   groupPens: {},
   sheets: { ...DEFAULT_SHEETS },
   textFont: "auto",
+  order: "ltr",
+  sweepBand: 10,
   notify: true,
   inkPreview: false,
   penWidth: 0.4,
@@ -243,7 +249,9 @@ export class Session {
     }));
     const ord = expandPasses(
       orderStrokes([...L.strokes, ...extras], home, {
-        reorder: this.opts.reorder,
+        reorder: this.opts.reorder && this.opts.order !== "svg",
+        sweep: this.opts.order === "shortest" || this.opts.order === "svg" ? "none" : this.opts.order,
+        sweepBand: this.opts.sweepBand,
         allowReverse: this.opts.reverse,
         groupBy: this.groupBy,
         groups,
@@ -281,6 +289,8 @@ export class Session {
               this.opts.sheets,
               this.sheetIndex,
               this.opts.textFont,
+              this.opts.order,
+              this.opts.sweepBand,
               Object.entries(this.opts.groupPens).map(([k, v]) => [k, v.passes]),
             ]),
         )

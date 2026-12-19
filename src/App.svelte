@@ -243,6 +243,22 @@
       {/if}
     {/if}
     <fieldset disabled={S.locked} class="cleanup">
+      <label class="field">
+        <span>Drawing order</span>
+        <select bind:value={S.opts.order}>
+          <option value="ltr">Left to right</option>
+          <option value="rtl">Right to left</option>
+          <option value="ttb">Top to bottom</option>
+          <option value="btt">Bottom to top</option>
+          <option value="out">Centre outward</option>
+          <option value="shortest">Shortest travel</option>
+          <option value="svg">As in the SVG</option>
+        </select>
+      </label>
+      {#if S.opts.order !== "shortest" && S.opts.order !== "svg"}
+        <Slider label="Sweep band" bind:value={S.opts.sweepBand} min={1} max={60} unit="mm"
+          hint="The page is drawn one band at a time. Narrower bands sweep more strictly but add pen-up travel." />
+      {/if}
       <label class="check">
         <input type="checkbox" bind:checked={S.opts.dedupe} /> Remove overlapping lines
         {#if S.opts.dedupe && S.cleaned && S.cleaned.dedupedMm > 0.5}<span class="muted mono small">−{fmtLen(S.cleaned.dedupedMm).join(" ")}</span>{/if}
@@ -287,7 +303,6 @@
         <Num label="Pen lower time" bind:value={S.machine.penLowerFullMs} unit="ms" min={0} max={2000} step={10} />
         <Num label="Join gaps under" bind:value={S.motion.joinTol} unit="mm" min={0} max={2} step={0.01} />
         <Num label="Curve tolerance" bind:value={S.opts.tolerance} unit="mm" min={0.002} max={0.5} step={0.005} disabled={S.locked} />
-        <label class="check"><input type="checkbox" bind:checked={S.opts.reorder} disabled={S.locked} /> Optimise drawing order</label>
         <label class="check"><input type="checkbox" bind:checked={S.opts.reverse} disabled={S.locked} /> Allow reversing strokes</label>
         <label class="check"><input type="checkbox" bind:checked={S.motion.returnHome} /> Return home when done</label>
         <label class="check" title="Each move ramps its speed smoothly on the plotter itself (EBB LM command). Smoother curves, fewer USB commands.">

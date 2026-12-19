@@ -74,3 +74,35 @@ describe("passes", () => {
     expect(o.group).toEqual(["g", "g", "g"]);
   });
 });
+
+describe("sweep order", () => {
+  let seed = 3;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 200;
+  const field = Array.from({ length: 1500 }, () => {
+    const x = rnd();
+    const y = rnd();
+    return S([[x, y], [x + 2, y + 1]]);
+  });
+  const home = { x: 0, y: 0 };
+
+  it("left to right: strokes come in band order, and travel stays reasonable", () => {
+    const o = orderStrokes(field, home, { reorder: true, allowReverse: true, groupBy: "none", sweep: "ltr", sweepBand: 10 });
+    expect(o.strokes).toHaveLength(1500);
+    const bands = o.strokes.map((s) => Math.floor(Math.min(...s.pts.map((p) => p.x)) / 10));
+    for (let i = 1; i < bands.length; i++) expect(bands[i]).toBeGreaterThanOrEqual(bands[i - 1]);
+    const greedyTravel = travelLength(orderStrokes(field, home, { reorder: true, allowReverse: true, groupBy: "none" }).strokes, home);
+    const docTravel = travelLength(field, home);
+    const sweepTravel = travelLength(o.strokes, home);
+    expect(sweepTravel).toBeLessThan(docTravel / 3);
+    expect(sweepTravel).toBeLessThan(greedyTravel * 3);
+  });
+
+  it("top to bottom and centre-out progress monotonically", () => {
+    const ttb = orderStrokes(field, home, { reorder: true, allowReverse: true, groupBy: "none", sweep: "ttb", sweepBand: 10 });
+    const yb = ttb.strokes.map((s) => Math.floor(Math.min(...s.pts.map((p) => p.y)) / 10));
+    for (let i = 1; i < yb.length; i++) expect(yb[i]).toBeGreaterThanOrEqual(yb[i - 1]);
+    const out = orderStrokes(field, home, { reorder: true, allowReverse: true, groupBy: "none", sweep: "out", sweepBand: 10 });
+    const d = (s: Stroke) => Math.min(...s.pts.map((p) => Math.hypot(p.x - 101, p.y - 100.5)));
+    expect(d(out.strokes[0])).toBeLessThan(d(out.strokes[out.strokes.length - 1]));
+  });
+});

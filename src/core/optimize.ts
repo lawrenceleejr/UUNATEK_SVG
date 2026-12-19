@@ -3,8 +3,15 @@ import { dist, polylineLength, type Pt, type Stroke } from "./geom";
 
 export type GroupBy = "none" | "layer" | "color";
 
+/** Visual drawing order (useful when filming a plot), or none for pure shortest travel. */
+export type Sweep = "none" | "ltr" | "rtl" | "ttb" | "btt" | "out";
+
 export interface OrderOptions {
   reorder: boolean;
+  /** Sweep across the page in bands, shortest-travel order within each band. */
+  sweep?: Sweep;
+  /** Band width for sweeps, mm. Smaller = stricter sweep, more pen-up travel. */
+  sweepBand?: number;
   allowReverse: boolean;
   groupBy: GroupBy;
   /** Groups to plot, in order. Groups not listed are skipped. Undefined = all, in first-seen order. */
@@ -44,9 +51,27 @@ export function orderStrokes(strokes: Stroke[], start: Pt, o: OrderOptions): Ord
   const out: Stroke[] = [];
   const gOut: string[] = [];
   let pos = start;
+  const sweep = o.sweep ?? "none";
+  // Centre for "out" sweeps: middle of everything being plotted, so all pens share it.
+  let centre = start;
+  if (sweep === "out" && usable.length) {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const s of usable)
+      for (const p of s.pts) {
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+      }
+    centre = { x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
+  }
   for (const g of groups) {
     const members = usable.filter((s) => groupKey(s, o.groupBy) === g);
-    const ordered = o.reorder ? greedy(members, pos, o.allowReverse) : members;
+    const ordered = !o.reorder
+      ? members
+      : sweep === "none"
+        ? greedy(members, pos, o.allowReverse)
+        : sweepOrder(members, pos, o.allowReverse, sweep, Math.max(0.5, o.sweepBand ?? 10), centre);
     for (const s of ordered) {
       out.push(s);
       gOut.push(g);
@@ -54,6 +79,45 @@ export function orderStrokes(strokes: Stroke[], start: Pt, o: OrderOptions): Ord
     if (ordered.length) pos = ordered[ordered.length - 1].pts[ordered[ordered.length - 1].pts.length - 1];
   }
   return { strokes: out, group: gOut };
+}
+
+/**
+ * Sweep order: each stroke joins the band where the sweep first reaches it (its leftmost
+ * point for left-to-right, nearest point for centre-out); bands are drawn in sweep order,
+ * shortest-travel order within a band.
+ */
+function sweepOrder(strokes: Stroke[], start: Pt, allowReverse: boolean, sweep: Exclude<Sweep, "none">, band: number, centre: Pt): Stroke[] {
+  const key = (p: Pt): number => {
+    switch (sweep) {
+      case "ltr":
+        return p.x;
+      case "rtl":
+        return -p.x;
+      case "ttb":
+        return p.y;
+      case "btt":
+        return -p.y;
+      case "out":
+        return Math.hypot(p.x - centre.x, p.y - centre.y);
+    }
+  };
+  const bands = new Map<number, Stroke[]>();
+  for (const s of strokes) {
+    let k = Infinity;
+    for (const p of s.pts) k = Math.min(k, key(p));
+    const b = Math.floor(k / band);
+    let l = bands.get(b);
+    if (!l) bands.set(b, (l = []));
+    l.push(s);
+  }
+  const out: Stroke[] = [];
+  let pos = start;
+  for (const b of [...bands.keys()].sort((x, y) => x - y)) {
+    const part = greedy(bands.get(b)!, pos, allowReverse);
+    out.push(...part);
+    if (part.length) pos = part[part.length - 1].pts[part[part.length - 1].pts.length - 1];
+  }
+  return out;
 }
 
 /** Total pen-up travel for an ordered stroke list starting (and ending) at `home`. */
