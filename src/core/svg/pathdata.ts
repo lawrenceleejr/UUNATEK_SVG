@@ -142,7 +142,7 @@ export function parsePath(d: string): SubPath[] {
             break;
           }
           case "S": {
-            const c1 = lastC ? { x: 2 * x - lastC.x, y: 2 * y - lastC.y } : { x, y };
+            const c1: Pt = lastC ? { x: 2 * x - lastC.x, y: 2 * y - lastC.y } : { x, y };
             const c2 = { x: t.num() + ox, y: t.num() + oy };
             const p = { x: t.num() + ox, y: t.num() + oy };
             cubicTo(c1, c2, p);
@@ -159,7 +159,7 @@ export function parsePath(d: string): SubPath[] {
             break;
           }
           case "T": {
-            const q = lastQ ? { x: 2 * x - lastQ.x, y: 2 * y - lastQ.y } : { x, y };
+            const q: Pt = lastQ ? { x: 2 * x - lastQ.x, y: 2 * y - lastQ.y } : { x, y };
             const p = { x: t.num() + ox, y: t.num() + oy };
             quadTo(q, p);
             lastQ = q;
