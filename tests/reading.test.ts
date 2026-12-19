@@ -144,6 +144,16 @@ describe("reading order on a busy certificate", () => {
     }
   });
 
+  it("draws pictures beside a line in their place: left cloud, name, right cloud", () => {
+    const o = orderStrokes(d.strokes, { x: 0, y: 0 }, { reorder: true, allowReverse: true, groupBy: "none", sweep: "text" });
+    const where = (pred: (s: Stroke) => boolean) => o.strokes.map((s, i) => (pred(s) ? i : -1)).filter((i) => i >= 0);
+    const name = where((s) => lineRank(s.shape!) === 2);
+    const left = where((s) => groups.dotsL.includes(s.shape!));
+    const right = where((s) => groups.dotsR.includes(s.shape!));
+    expect(left[left.length - 1]).toBeLessThan(name[0]);
+    expect(right[0]).toBeGreaterThan(name[name.length - 1]);
+  });
+
   it("still writes every line in order, the letter-spaced one first", () => {
     const o = orderStrokes(d.strokes, { x: 0, y: 0 }, { reorder: true, allowReverse: true, groupBy: "none", sweep: "text" });
     const top = o.strokes.filter((s) => s.shape === tracked);

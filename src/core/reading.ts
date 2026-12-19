@@ -232,59 +232,100 @@ export function findReading(strokes: Stroke[], frame: Frame = UPRIGHT): Reading 
     if (!l) blobOf.set(r, (l = []));
     l.push(it);
   });
-  const items: Item[] = [...lines];
+  const drawings: Item[] = [];
   for (const group of blobOf.values()) {
     const parts = group.flatMap((it) => it.parts);
-    items.push({ box: parts.map((c) => c.box).reduce(join), parts, art: true });
+    drawings.push({ box: parts.map((c) => c.box).reduce(join), parts, art: true });
+  }
+  // A clump of dots can pass for a short line of tiny text. A "line" lying inside a
+  // drawing and much smaller than it belongs to the drawing.
+  const items: Item[] = [...drawings];
+  for (const ln of lines) {
+    const host = drawings.find((dr) => {
+      const b = dr.box;
+      const inside = ln.box.u0 >= b.u0 - BLOB_GAP && ln.box.u1 <= b.u1 + BLOB_GAP && ln.box.v0 >= b.v0 - BLOB_GAP && ln.box.v1 <= b.v1 + BLOB_GAP;
+      return inside && height(ln.box) <= 0.25 * height(b) && ln.box.u1 - ln.box.u0 <= 0.5 * (b.u1 - b.u0);
+    });
+    if (host) {
+      host.parts.push(...ln.parts);
+      host.box = join(host.box, ln.box);
+    } else items.push(ln);
   }
   for (let i = 0; i < n; i++) if (isBig[i]) items.push({ box: boxes[i], parts: [{ box: boxes[i], idx: [i] }], art: true });
 
   // 4. Rows, down the page. A row is seeded by its first (topmost) line; later lines join
-  // if they share its band and are of a similar size. Small marks within reach of a row
-  // (a full stop, an i's dot) join it too; other drawings stand alone in their place.
+  // if they share its band and are of a similar size. Text goes first, so every row exists
+  // before the drawings look for one to sit in; drawings that find none stand alone.
   items.sort((a, b) => a.box.v0 - b.box.v0 || a.box.u0 - b.box.u0);
   interface Row {
     seed: Box;
     reach: Box;
     items: Item[];
+    /** A drawing standing alone, drawn whole. */
+    art: boolean;
   }
   const rows: Row[] = [];
+  const similar = (s: Box, b: Box) => {
+    const hs = height(s), hi = height(b);
+    const lo = Math.min(hs, hi);
+    return vOverlap(s, b) >= 0.5 * lo - 1e-9 && Math.max(hs, hi) <= 3 * Math.max(lo, FLOOR);
+  };
   for (const it of items) {
+    if (it.art) continue;
     let home: Row | null = null;
-    const hi = height(it.box), wi = it.box.u1 - it.box.u0;
     for (let r = rows.length - 1; r >= 0 && !home; r--) {
-      const row = rows[r];
-      if (row.items[0].art) continue;
-      const s = row.seed;
-      const hs = height(s);
-      const ov = vOverlap(s, it.box);
-      const lo = Math.min(hs, hi);
-      const similar = !it.art && ov >= 0.5 * lo - 1e-9 && Math.max(hs, hi) <= 3 * Math.max(lo, FLOOR);
-      const mark = hi <= 0.6 * hs && wi <= 0.6 * hs && ov > -0.25 * hs && uGap(row.reach, it.box) < 0.5 * hs;
-      if (similar || mark) home = row;
-      // Rows far above can't take this item; stop looking.
-      if (s.v1 < it.box.v0 - 2 * Math.max(hs, hi)) break;
+      const s = rows[r].seed;
+      if (similar(s, it.box)) home = rows[r];
+      // Rows far above can't take this line; stop looking.
+      if (s.v1 < it.box.v0 - 2 * Math.max(height(s), height(it.box))) break;
     }
     if (home) {
-      home.items.push(it.art ? { ...it, art: false } : it);
-      // Only lines widen a row's reach, so marks can't chain away from the text.
-      if (!it.art) home.reach = join(home.reach, it.box);
-    } else rows.push({ seed: it.box, reach: it.box, items: [it] });
+      home.items.push(it);
+      home.reach = join(home.reach, it.box);
+    } else rows.push({ seed: it.box, reach: it.box, items: [it], art: false });
   }
+  const textRows = rows.length;
+  for (const it of items) {
+    if (!it.art) continue;
+    // A small mark in the text joins its row as text; a drawing standing beside a line
+    // (a picture either side of a name) joins it whole, drawn in its place along the row.
+    const hi = height(it.box), wi = it.box.u1 - it.box.u0;
+    let best: Row | null = null;
+    let bestOv = -Infinity;
+    let asMark = false;
+    for (let r = 0; r < textRows; r++) {
+      const row = rows[r];
+      const hs = height(row.seed);
+      const ov = vOverlap(row.seed, it.box);
+      const mark = hi <= 0.6 * hs && wi <= 0.6 * hs && ov > -0.25 * hs && uGap(row.reach, it.box) < 0.5 * hs;
+      if ((mark || similar(row.seed, it.box)) && ov > bestOv) {
+        best = row;
+        bestOv = ov;
+        asMark = mark;
+      }
+    }
+    if (best) best.items.push(asMark ? { ...it, art: false } : it);
+    else rows.push({ seed: it.box, reach: it.box, items: [it], art: true });
+  }
+  rows.sort((a, b) => a.seed.v0 - b.seed.v0 || a.seed.u0 - b.seed.u0);
 
   // Along each row, every glyph in order of where it starts (so a stray dot or comma lands
-  // in its place, and two items sharing a row interleave correctly).
+  // in its place, and two items sharing a row interleave correctly); a drawing beside the
+  // text is drawn whole at its place.
   const units: ReadingUnit[] = [];
   let nLines = 0;
   for (const row of rows) {
-    if (row.items[0].art) {
+    if (row.art) {
       units.push({ idx: row.items[0].parts.flatMap((c) => c.idx), kind: "art", h: height(row.seed) });
       continue;
     }
     nLines++;
-    const parts = row.items.flatMap((it) => it.parts);
-    parts.sort((a, b) => a.box.u0 - b.box.u0);
-    for (const c of parts) units.push({ idx: c.idx, kind: "glyph", h: height(c.box) });
+    const entries: { u0: number; unit: ReadingUnit }[] = [];
+    for (const it of row.items)
+      if (it.art) entries.push({ u0: it.box.u0, unit: { idx: it.parts.flatMap((c) => c.idx), kind: "art", h: height(it.box) } });
+      else for (const c of it.parts) entries.push({ u0: c.box.u0, unit: { idx: c.idx, kind: "glyph", h: height(c.box) } });
+    entries.sort((a, b) => a.u0 - b.u0);
+    for (const e of entries) units.push(e.unit);
   }
   return { units, lines: nLines };
 }
