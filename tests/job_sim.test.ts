@@ -304,3 +304,61 @@ describe("direction calibration", () => {
     });
   it("rejects inconsistent answers", () => expect(solveDirections("right", "left")).toBeNull());
 });
+
+describe("firmware acceleration (LM)", () => {
+  const MO_LM = { ...MO, firmwareAccel: true };
+  const ord = orderStrokes(drawing(), { x: 0, y: 0 }, { reorder: true, allowReverse: true, groupBy: "none" });
+  const jobLM = buildJob(ord, M, MO_LM);
+  const jobSM = buildJob(ord, M, MO);
+
+  it("uses LM for most moves and keeps the same plan", () => {
+    const moves = jobLM.cmds.filter((c) => c.kind === "move");
+    const lm = moves.filter((c) => c.text.startsWith("LM,"));
+    expect(lm.length / moves.length).toBeGreaterThan(0.9);
+    expect(jobLM.drawLen).toBeCloseTo(jobSM.drawLen);
+    expect(Math.abs(jobLM.duration - jobSM.duration) / jobSM.duration).toBeLessThan(0.05);
+  });
+
+  it("every LM move finishes, in about its planned time, ending exactly where planned", async () => {
+    const { sim, p } = await connect();
+    const r = await p.run(jobLM);
+    expect(r.status).toBe("done");
+    expect(sim.steps).toEqual([0, 0]);
+    expect(simDrawn(sim)).toBeCloseTo(jobLM.drawLen, 0);
+    // simulated LM timing vs plan
+    const planned = jobLM.cmds.filter((c) => c.text.startsWith("LM,")).map((c) => (c.t1 - c.t0) * 1000);
+    expect(sim.lmMs).toHaveLength(planned.length);
+    let worst = 0;
+    sim.lmMs.forEach((ms, i) => (worst = Math.max(worst, Math.abs(ms - planned[i]) / planned[i])));
+    expect(worst).toBeLessThan(0.15);
+    const total = sim.lmMs.reduce((a, b) => a + b, 0);
+    const plannedTotal = planned.reduce((a, b) => a + b, 0);
+    expect(Math.abs(total - plannedTotal) / plannedTotal).toBeLessThan(0.02);
+  });
+
+  it("starts from rest and ramps without stalling on short and long moves", async () => {
+    const { lmMove } = await import("../src/core/machine");
+    for (const [d1, d2, ms, vs, ve] of [
+      [800, 800, 300, 0, 0],
+      [1, 0, 30, 0, 0],
+      [3, -2, 5, 0, 40],
+      [-1200, 0, 100, 40, 0],
+      [500, 37, 25, 40, 40],
+    ] as const) {
+      const cmd = lmMove(d1, d2, ms, vs, ve, 24000);
+      expect(cmd).not.toBeNull();
+      const sim = new SimTransport();
+      await sim.open();
+      const p = new Plotter(sim, M);
+      await p.init();
+      await p.ebb.cmd(cmd!);
+      expect(sim.steps).toEqual([d1, d2]);
+      expect(sim.lmMs[0]).toBeLessThan(ms * 1.5 + 5);
+    }
+  });
+});
+
+it("refuses LM moves that would exceed the step-rate limit (falls back to SM)", async () => {
+  const { lmMove } = await import("../src/core/machine");
+  expect(lmMove(-2400, 0, 100, 40, 0, 24000)).toBeNull();
+});

@@ -319,3 +319,30 @@ export function occlude(strokes: Stroke[], fills: Fill[]): { strokes: Stroke[]; 
   out.push(...free);
   return { strokes: out, stats: { removedMm: Math.max(0, totalLen(strokes) - totalLen(out)) } };
 }
+
+/**
+ * Merge colours that are visually the same pen (e.g. #000000 and #111111) so they
+ * don't become separate pen groups. The first colour seen in each cluster wins.
+ */
+export function snapColors(strokes: Stroke[], threshold = 40): { strokes: Stroke[]; colors: string[] } {
+  const reps: [string, number, number, number][] = [];
+  const map = new Map<string, string>();
+  for (const st of strokes) {
+    const c = st.color;
+    if (map.has(c)) continue;
+    if (!/^#[0-9a-f]{6}$/i.test(c)) {
+      map.set(c, c);
+      continue;
+    }
+    const n = parseInt(c.slice(1), 16);
+    const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+    const hit = reps.find(([, R, G, B]) => Math.hypot(r - R, g - G, b - B) < threshold);
+    if (hit) map.set(c, hit[0]);
+    else {
+      reps.push([c, r, g, b]);
+      map.set(c, c);
+    }
+  }
+  const out = strokes.map((s) => (map.get(s.color) === s.color ? s : { ...s, color: map.get(s.color)! }));
+  return { strokes: out, colors: [...new Set(out.map((s) => s.color))] };
+}

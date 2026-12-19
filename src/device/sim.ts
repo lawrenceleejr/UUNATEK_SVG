@@ -112,6 +112,52 @@ export class SimTransport implements Transport {
     this.pendingEnds.push(this.motionEnd);
   }
 
+  /** Durations (ms) of executed LM moves, for tests. */
+  lmMs: number[] = [];
+
+  private simulateLM(n: number[]): { ms: number; d: [number, number] } | string {
+    const ONE = 2 ** 31;
+    let ticks = 0;
+    const d: [number, number] = [0, 0];
+    let moving = 0;
+    for (let ax = 0; ax < 2; ax++) {
+      let rate = n[ax * 3] || 0;
+      let steps = n[ax * 3 + 1] || 0;
+      let acc = n[ax * 3 + 2] || 0;
+      let dir = 1;
+      if (rate < 0) {
+        rate = -rate;
+        acc = -acc;
+        dir = -1;
+      }
+      if (steps < 0) {
+        steps = -steps;
+        dir = -dir;
+      }
+      if (steps === 0) continue;
+      if (rate === 0 && acc === 0) return "!6 Err: Invalid parameter value";
+      moving++;
+      let r = rate - acc / 2;
+      let a = 0;
+      let done = 0;
+      let t = 0;
+      while (done < steps) {
+        r += acc;
+        if (r <= 0) return `!0 Err: (sim) LM axis ${ax + 1} rate fell to zero with ${steps - done} steps left`;
+        a += r;
+        if (a >= ONE) {
+          done++;
+          a -= ONE;
+        }
+        if (++t > 25000 * 120) return `!0 Err: (sim) LM axis ${ax + 1} would take over two minutes`;
+      }
+      ticks = Math.max(ticks, t);
+      d[ax] = dir * steps;
+    }
+    if (!moving) return "!6 Err: Invalid parameter value";
+    return { ms: ticks * 0.04, d };
+  }
+
   private reply(...lines: string[]) {
     this.buf.push(lines.map((l) => l + "\r\n").join(""));
   }
@@ -140,6 +186,21 @@ export class SimTransport implements Transport {
           if (!this.motorsOn) this.motorsOn = true;
           this.moves.push({ from, to: [...this.steps], ms, penDown: this.penDown });
         }
+        this.reply("OK");
+        return;
+      }
+      case "LM": {
+        // Tick-exact model of the documented algorithm (40 µs ticks, 2^31 accumulator).
+        const r = this.simulateLM(n);
+        if (typeof r === "string") {
+          this.reply(r);
+          return;
+        }
+        await this.enqueueMotion(r.ms);
+        const from: [number, number] = [...this.steps];
+        this.steps = [this.steps[0] + r.d[0], this.steps[1] + r.d[1]];
+        this.moves.push({ from, to: [...this.steps], ms: r.ms, penDown: this.penDown });
+        this.lmMs.push(r.ms);
         this.reply("OK");
         return;
       }

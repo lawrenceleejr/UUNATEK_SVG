@@ -290,6 +290,18 @@
         <label class="check"><input type="checkbox" bind:checked={S.opts.reorder} disabled={S.locked} /> Optimise drawing order</label>
         <label class="check"><input type="checkbox" bind:checked={S.opts.reverse} disabled={S.locked} /> Allow reversing strokes</label>
         <label class="check"><input type="checkbox" bind:checked={S.motion.returnHome} /> Return home when done</label>
+        <label class="check" title="Each move ramps its speed smoothly on the plotter itself (EBB LM command). Smoother curves, fewer USB commands.">
+          <input type="checkbox" bind:checked={S.motion.firmwareAccel} /> Firmware acceleration <span class="muted small">(experimental)</span>
+        </label>
+        {#if S.motion.firmwareAccel}
+          <p class="note muted">
+            {#if S.lmAvailable === false}
+              This plotter's firmware ({S.conn.firmware}) is older than 2.7, so ordinary moves are used.
+            {:else}
+              Needs EBB firmware 2.7 or newer. Try it on a test drawing first, pen up or with scrap paper.
+            {/if}
+          </p>
+        {/if}
         <button class="link small" onclick={() => (S.motion = { ...DEFAULT_MOTION })}>Reset motion</button>
       </details>
     </fieldset>

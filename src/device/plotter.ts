@@ -1,7 +1,7 @@
 /** High-level plotter control: setup, manual moves, and running a Job with pause/resume. */
 import type { Pt } from "../core/geom";
 import { buildJob, type Job } from "../core/job";
-import { ebb, penDelay, type MachineConfig, type MotionSettings } from "../core/machine";
+import { ebb, penDelay, supportsLM, type MachineConfig, type MotionSettings } from "../core/machine";
 import { EBB, EBBError, parseFirmware } from "./ebb";
 import type { Transport } from "./transport";
 
@@ -121,7 +121,7 @@ export class Plotter {
     const job = buildJob(
       { strokes: [], group: [] },
       this.machine,
-      { ...motion, returnHome: true },
+      { ...motion, returnHome: true, firmwareAccel: motion.firmwareAccel && supportsLM(this.firmware) },
       { start: this.pos, home: p },
     );
     for (const c of job.cmds) if (c.kind === "move") await this.ebb.cmd(c.text);

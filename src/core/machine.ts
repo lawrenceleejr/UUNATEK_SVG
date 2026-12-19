@@ -45,6 +45,11 @@ export interface MotionSettings {
   /** Pen-up gaps shorter than this keep the pen down, mm. */
   joinTol: number;
   returnHome: boolean;
+  /**
+   * Use the EBB's own acceleration (LM command, firmware ≥ 2.7): each command ramps its
+   * speed smoothly instead of holding one speed, so curves run smoother.
+   */
+  firmwareAccel: boolean;
 }
 
 export const DEFAULT_MACHINE: MachineConfig = {
@@ -77,6 +82,7 @@ export const DEFAULT_MOTION: MotionSettings = {
   mergeTol: 0.01,
   joinTol: 0.05,
   returnHome: true,
+  firmwareAccel: false,
 };
 
 /** Motor step positions for a point (absolute, from home). */
@@ -160,6 +166,61 @@ export function penDelay(up: boolean, m: MachineConfig): number {
   const frac = Math.abs(m.penUpPct - m.penDownPct) / 100;
   const travel = (up ? m.penRaiseFullMs : m.penLowerFullMs) * frac;
   return Math.max(1, Math.min(65535, Math.round(travel + (up ? m.penUpSettleMs : m.penDownSettleMs))));
+}
+
+/** True for EBB firmware that has the LM command (2.7.0 and later). */
+export function supportsLM(firmware: string): boolean {
+  const [a, b] = firmware.split(".").map(Number);
+  return Number.isFinite(a) && (a > 2 || (a === 2 && (b ?? 0) >= 7));
+}
+
+/** LM rate units per step/s: Rate = 2^31 × 40 µs × F. */
+export const LM_RATE_PER_SPS = 2 ** 31 * 40e-6;
+const LM_TICKS_PER_S = 25000;
+
+/**
+ * An LM command that moves (d1, d2) motor steps in `ms` milliseconds with the speed
+ * ramping linearly from `vs` to `ve` (any units, only their ratio matters).
+ * Returns null if the move is better sent as SM (too fast, or no motion).
+ *
+ * Safety: the end rate of every moving axis is kept well above zero, so the firmware
+ * can never stall waiting for a last step, and its rate can never wrap around.
+ */
+export function lmMove(d1: number, d2: number, ms: number, vs: number, ve: number, maxRate: number): string | null {
+  if ((d1 === 0 && d2 === 0) || ms < 1) return null;
+  const T = ms / 1000;
+  const sum = vs + ve;
+  const fStart = sum > 1e-9 ? (2 * vs) / sum : 1; // start rate as a fraction of the average
+  const parts: string[] = [];
+  for (const d of [d1, d2]) {
+    const n = Math.abs(d);
+    if (n === 0) {
+      parts.push("0,0,0");
+      continue;
+    }
+    const avg = n / T; // steps/s
+    let r0 = avg * fStart;
+    let r1 = 2 * avg - r0;
+    const floor = Math.min(avg, Math.max(50, 0.25 * avg));
+    if (r1 < floor) {
+      r1 = floor;
+      r0 = 2 * avg - r1;
+    }
+    if (r0 < 0) {
+      r0 = 0;
+      r1 = 2 * avg;
+    }
+    if (Math.max(r0, r1) > maxRate) return null;
+    // At least 1 unit (~0.00001 steps/s), so the sign of Rate always carries the direction
+    // (a zero rate can't be negative, which would leave a reverse move with the wrong-signed Accel).
+    const R0 = Math.max(1, Math.round(r0 * LM_RATE_PER_SPS));
+    const R1 = r1 * LM_RATE_PER_SPS;
+    const A = Math.round((R1 - R0) / (T * LM_TICKS_PER_S));
+    // Direction from the sign of Rate (works on every LM firmware; Accel flips with it).
+    const sgn = d < 0 ? -1 : 1;
+    parts.push(`${sgn * R0},${n},${sgn * A}`);
+  }
+  return `LM,${parts.join(",")}`;
 }
 
 export const ebb = {

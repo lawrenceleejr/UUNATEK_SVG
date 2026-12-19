@@ -7,7 +7,7 @@
  * (stroke index + arclength).
  */
 import { cumulative, dist, pointAt, pointSegDist, tailFrom, type Pt, type Stroke } from "./geom";
-import { ebb, maxSpeedFor, penDelay, servoPos, toSteps, type MachineConfig, type MotionSettings } from "./machine";
+import { ebb, lmMove, maxSpeedFor, penDelay, servoPos, toSteps, type MachineConfig, type MotionSettings } from "./machine";
 import type { Ordered } from "./optimize";
 
 export type CmdKind = "move" | "pen" | "pause" | "config";
@@ -131,6 +131,14 @@ interface Sample {
   p: Pt;
   seg: number;
   d: number; // distance along this segment
+  v: number; // planned speed here, mm/s
+}
+
+function speedAtTime(p: SegProfile, t: number): number {
+  if (t <= 0) return p.v0;
+  if (t < p.ta) return p.v0 + p.acc * t;
+  if (t < p.ta + p.tc) return p.vc;
+  return Math.max(p.v1, p.vc - p.acc * (t - p.ta - p.tc));
 }
 
 /** Emits commands. Keeps exact integer step bookkeeping and cumulative ms rounding. */
@@ -200,7 +208,7 @@ class Emitter {
     const slice = this.mo.sliceMs / 1000;
 
     // Time-sample the trajectory: every segment end, plus every `slice` within long segments.
-    const samples: Sample[] = [{ t: 0, p: prof[0].a, seg: 0, d: 0 }];
+    const samples: Sample[] = [{ t: 0, p: prof[0].a, seg: 0, d: 0, v: prof[0].v0 }];
     let T = 0;
     for (let j = 0; j < prof.length; j++) {
       const p = prof[j];
@@ -211,10 +219,10 @@ class Emitter {
         if (dur - tt < slice * 0.25) break;
         const d = distAtTime(p, tt);
         const f = d / p.L;
-        samples.push({ t: T + tt, p: { x: p.a.x + (p.b.x - p.a.x) * f, y: p.a.y + (p.b.y - p.a.y) * f }, seg: j, d });
+        samples.push({ t: T + tt, p: { x: p.a.x + (p.b.x - p.a.x) * f, y: p.a.y + (p.b.y - p.a.y) * f }, seg: j, d, v: speedAtTime(p, tt) });
       }
       T += dur;
-      samples.push({ t: T, p: p.b, seg: j, d: p.L });
+      samples.push({ t: T, p: p.b, seg: j, d: p.L, v: p.v1 });
     }
 
     // Greedy merge: extend each command while within `slice` and the chord stays within mergeTol.
@@ -234,15 +242,16 @@ class Emitter {
         if (!ok) break;
         i1 = cand;
       }
-      // Avoid sub-millisecond commands: extend if possible.
-      while (i1 + 1 < samples.length && Math.round((base + samples[i1].t) * 1000) - this.ms < 2) i1++;
+      // Avoid very short commands (the EBB needs ~2 ms per SM, ~4 ms per LM): extend if possible.
+      const minMs = this.mo.firmwareAccel ? 5 : 2;
+      while (i1 + 1 < samples.length && Math.round((base + samples[i1].t) * 1000) - this.ms < minMs) i1++;
       const smp = samples[i1];
-      this.moveTo(smp.p, Math.round((base + smp.t) * 1000), where(smp.seg, smp.d));
+      this.moveTo(smp.p, Math.round((base + smp.t) * 1000), where(smp.seg, smp.d), samples[i0].v, smp.v);
       i0 = i1;
     }
   }
 
-  private moveTo(p: Pt, targetMs: number, w: { stroke: number; s: number }) {
+  private moveTo(p: Pt, targetMs: number, w: { stroke: number; s: number }, vs = 1, ve = 1) {
     const st = toSteps(p, this.m);
     const d1 = st[0] - this.steps[0];
     const d2 = st[1] - this.steps[1];
@@ -256,7 +265,8 @@ class Emitter {
     this.ms += dur;
     this.steps = st;
     this.pos = { ...p };
-    this.cmds.push({ kind: "move", text: ebb.move(dur, d1, d2), t0, t1: this.ms / 1000, x: p.x, y: p.y, down: this.down, stroke: w.stroke, s: w.s });
+    const text = (this.mo.firmwareAccel && lmMove(d1, d2, dur, vs, ve, this.m.maxStepRate)) || ebb.move(dur, d1, d2);
+    this.cmds.push({ kind: "move", text, t0, t1: this.ms / 1000, x: p.x, y: p.y, down: this.down, stroke: w.stroke, s: w.s });
   }
 }
 

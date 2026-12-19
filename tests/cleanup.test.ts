@@ -79,3 +79,12 @@ describe("occlude", () => {
     expect(total(r.strokes)).toBeCloseTo(40);
   });
 });
+
+import { snapColors } from "../src/core/cleanup";
+describe("snapColors", () => {
+  it("merges near-identical colours but keeps distinct pens", () => {
+    const mk = (color: string): Stroke => ({ pts: [{ x: 0, y: 0 }, { x: 1, y: 0 }], layer: "", color });
+    const r = snapColors([mk("#000000"), mk("#111111"), mk("#1f4fbf"), mk("#cc0000"), mk("#d00000")]);
+    expect(r.colors).toEqual(["#000000", "#1f4fbf", "#cc0000"]);
+  });
+});

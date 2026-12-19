@@ -15,10 +15,10 @@ import {
   type Job,
 } from "../core/job";
 import { PAGE_SIZES, type LayoutSettings } from "../core/layout";
-import { DEFAULT_MACHINE, DEFAULT_MOTION, solveDirections, type Dir, type MachineConfig, type MotionSettings } from "../core/machine";
+import { DEFAULT_MACHINE, DEFAULT_MOTION, solveDirections, supportsLM, type Dir, type MachineConfig, type MotionSettings } from "../core/machine";
 import { expandPasses, listGroups, orderStrokes, type GroupBy } from "../core/optimize";
 import { importSvg, type Drawing } from "../core/svg/import";
-import { dedupe, occlude } from "../core/cleanup";
+import { dedupe, occlude, snapColors } from "../core/cleanup";
 import type { Stroke } from "../core/geom";
 import { DEFAULT_SHEETS, layoutSheet, sheetCount, type SheetSettings } from "../core/sheets";
 import { cachedFont, loadFont, pickFontId } from "../core/fonts";
@@ -150,16 +150,15 @@ export class Session {
     void this.fontVersion;
     const override = this.opts.textFont;
     try {
-      return {
-        drawing: importSvg(this.doc.text, {
-          tolerance: this.opts.tolerance,
-          fontFor: (family, italic, bold) => {
-            const id = override !== "auto" ? override : pickFontId(family, italic, bold);
-            return { id, data: cachedFont(id) };
-          },
-        }),
-        error: "",
-      };
+      const d = importSvg(this.doc.text, {
+        tolerance: this.opts.tolerance,
+        fontFor: (family, italic, bold) => {
+          const id = override !== "auto" ? override : pickFontId(family, italic, bold);
+          return { id, data: cachedFont(id) };
+        },
+      });
+      const snapped = snapColors(d.strokes);
+      return { drawing: { ...d, strokes: snapped.strokes, colors: snapped.colors }, error: "" };
     } catch (e) {
       return { drawing: null, error: e instanceof Error ? e.message : String(e) };
     }
@@ -413,6 +412,18 @@ export class Session {
     this.layout.pageH = b;
   }
 
+  /** Motion settings for this plotter: firmware acceleration only if its firmware has LM. */
+  private motionFor(p: Plotter): MotionSettings {
+    const m = $state.snapshot(this.motion);
+    return { ...m, firmwareAccel: m.firmwareAccel && supportsLM(p.firmware) };
+  }
+
+  /** Whether the connected plotter can use firmware acceleration. */
+  get lmAvailable(): boolean | null {
+    if (this.conn.state !== "ready" || !this.plotter) return null;
+    return supportsLM(this.plotter.firmware);
+  }
+
   // ---------------------------------------------------------------- setup wizard
   /** Whether the first-run setup has been completed on this browser. */
   setupDone = $state(loadJSON("idraw.setupDone", false));
@@ -448,7 +459,7 @@ export class Session {
         strokes: [{ pts: [{ x: o, y: o }, { x: o + size, y: o }, { x: o + size, y: o + size }, { x: o, y: o + size }, { x: o, y: o }], layer: "", color: "" }],
         group: [""],
       };
-      const motion = { ...$state.snapshot(this.motion), returnHome: true };
+      const motion = { ...this.motionFor(p), returnHome: true };
       await p.run(buildJob(sq, p.machine, motion, { start: { ...p.pos }, home: { x: 0, y: 0 } }));
     });
 
@@ -682,8 +693,8 @@ export class Session {
 
   pen = (up: boolean) => this.withMachine((p) => p.pen(up));
   testPen = (up: boolean) => this.withMachine((p) => p.previewPenHeight(up));
-  jog = (dx: number, dy: number) => this.withMachine((p) => p.jog(dx, dy, $state.snapshot(this.motion)));
-  goHome = () => this.withMachine((p) => p.moveTo({ x: 0, y: 0 }, $state.snapshot(this.motion)));
+  jog = (dx: number, dy: number) => this.withMachine((p) => p.jog(dx, dy, this.motionFor(p)));
+  goHome = () => this.withMachine((p) => p.moveTo({ x: 0, y: 0 }, this.motionFor(p)));
   release = () => this.withMachine((p) => p.release());
   setHomeHere = () => this.withMachine((p) => p.engage());
 
@@ -694,7 +705,7 @@ export class Session {
       if (!j) return;
       const pr = progressAt(j, cmdIndexAtTime(j, this.playhead));
       const pt = drawingPoint(j, pr.stroke, pr.s) ?? j.home;
-      await p.moveTo(pt, $state.snapshot(this.motion));
+      await p.moveTo(pt, this.motionFor(p));
     });
 
   // ---------------------------------------------------------------- plotting
@@ -730,7 +741,7 @@ export class Session {
     p.machine = $state.snapshot(this.machine);
     this.activeJob = base;
     const rem = remainderFrom(base, stroke, s);
-    const motion = $state.snapshot(this.motion);
+    const motion = this.motionFor(p);
     const sub = buildJob(rem.ord, p.machine, motion, {
       start: { ...p.pos },
       home: base.home,
