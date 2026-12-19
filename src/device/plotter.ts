@@ -2,7 +2,7 @@
 import type { Pt } from "../core/geom";
 import { buildJob, type Job } from "../core/job";
 import { ebb, penDelay, type MachineConfig, type MotionSettings } from "../core/machine";
-import { EBB, parseFirmware } from "./ebb";
+import { EBB, EBBError, parseFirmware } from "./ebb";
 import type { Transport } from "./transport";
 
 export type RunResult =
@@ -45,6 +45,12 @@ export class Plotter {
   /** Handshake and configure. The current carriage position becomes home (0, 0). */
   async init(): Promise<void> {
     this.version = await this.ebb.version();
+    if (!/EBB|EiBot|Firmware Version/i.test(this.version)) {
+      throw new Error(
+        `This board doesn't answer like an EBB (AxiDraw-protocol) controller. It replied “${this.version.slice(0, 60)}”. ` +
+          `The iDraw H SE uses EBB firmware; GRBL-based iDraw models (2.0, H) aren't supported yet.`,
+      );
+    }
     this.firmware = parseFirmware(this.version) ?? "?";
     await this.applyServo();
     await this.ebb.cmd(ebb.pen(true, penDelay(true, this.machine)));
@@ -82,9 +88,27 @@ export class Plotter {
     this.penIsUp = up;
   }
 
+  /** Firmware without QM (very old EBB): fall back to a fixed wait. */
+  private noQM = false;
+
   async waitIdle(timeoutMs = 120000) {
     const t0 = Date.now();
-    while (await this.ebb.motorsBusy()) {
+    for (;;) {
+      if (this.noQM) {
+        await new Promise((r) => setTimeout(r, 1500));
+        return;
+      }
+      let busy: boolean;
+      try {
+        busy = await this.ebb.motorsBusy();
+      } catch (e) {
+        if (e instanceof EBBError) {
+          this.noQM = true;
+          continue;
+        }
+        throw e;
+      }
+      if (!busy) return;
       if (Date.now() - t0 > timeoutMs) throw new Error("Plotter did not finish moving.");
       await new Promise((r) => setTimeout(r, 30));
     }
@@ -120,9 +144,11 @@ export class Plotter {
     const every = hooks.buttonEvery ?? 25;
     try {
       if (!this.engaged) await this.engage();
+      // QB reports presses since the last query: clear any stale press first.
+      if (every > 0) await this.ebb.buttonPressed().catch(() => false);
       for (let i = 0; i < job.cmds.length; i++) {
         let reason: "user" | "button" | null = hooks.shouldPause?.() ? "user" : null;
-        if (!reason && every > 0 && i > 0 && i % every === 0 && (await this.ebb.buttonPressed())) reason = "button";
+        if (!reason && every > 0 && i > 0 && i % every === 0 && (await this.ebb.buttonPressed().catch(() => false))) reason = "button";
         if (reason) {
           await this.liftAndSettle();
           return { status: "paused", lastIdx: last, reason };

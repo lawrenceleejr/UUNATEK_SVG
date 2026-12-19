@@ -16,7 +16,7 @@ import {
 } from "../core/job";
 import { layout, PAGE_SIZES, type LayoutSettings } from "../core/layout";
 import { DEFAULT_MACHINE, DEFAULT_MOTION, type MachineConfig, type MotionSettings } from "../core/machine";
-import { listGroups, orderStrokes, type GroupBy } from "../core/optimize";
+import { expandPasses, listGroups, orderStrokes, type GroupBy } from "../core/optimize";
 import { importSvg, type Drawing } from "../core/svg/import";
 import { Plotter } from "../device/plotter";
 import { SimTransport } from "../device/sim";
@@ -35,7 +35,18 @@ export interface Options {
   tolerance: number;
   disabledGroups: string[];
   simSpeed: number;
+  passes: number;
+  preset: string;
 }
+
+/** Pen presets: motion + ink-settle settings that suit common pens. */
+export const PRESETS: Record<string, { label: string; motion: Partial<MotionSettings>; settleMs: number }> = {
+  fineliner: { label: "Fine liner", motion: { speedDown: 40, speedUp: 120, accelDown: 800, accelUp: 1500, cornering: 0.02 }, settleMs: 80 },
+  gel: { label: "Gel / ballpoint", motion: { speedDown: 55, speedUp: 140, accelDown: 1200, accelUp: 1800, cornering: 0.03 }, settleMs: 60 },
+  marker: { label: "Marker", motion: { speedDown: 25, speedUp: 120, accelDown: 600, accelUp: 1500, cornering: 0.02 }, settleMs: 150 },
+  brush: { label: "Brush pen", motion: { speedDown: 15, speedUp: 100, accelDown: 400, accelUp: 1200, cornering: 0.01 }, settleMs: 220 },
+  draft: { label: "Fast draft", motion: { speedDown: 100, speedUp: 180, accelDown: 2500, accelUp: 3000, cornering: 0.05 }, settleMs: 40 },
+};
 
 export const DEFAULT_LAYOUT: LayoutSettings = {
   pageW: 210,
@@ -60,6 +71,8 @@ export const DEFAULT_OPTIONS: Options = {
   tolerance: 0.02,
   disabledGroups: [],
   simSpeed: 8,
+  passes: 1,
+  preset: "fineliner",
 };
 
 export interface Checkpoint {
@@ -129,12 +142,15 @@ export class Session {
     const home = { x: 0, y: 0 };
     const disabled = new Set(this.opts.disabledGroups);
     const groups = this.groups.map((g) => g.key).filter((k) => !disabled.has(k));
-    const ord = orderStrokes(L.strokes, home, {
-      reorder: this.opts.reorder,
-      allowReverse: this.opts.reverse,
-      groupBy: this.groupBy,
-      groups,
-    });
+    const ord = expandPasses(
+      orderStrokes(L.strokes, home, {
+        reorder: this.opts.reorder,
+        allowReverse: this.opts.reverse,
+        groupBy: this.groupBy,
+        groups,
+      }),
+      this.opts.passes,
+    );
     return buildJob(ord, $state.snapshot(this.machine), $state.snapshot(this.motion), {
       start: home,
       home,
@@ -146,7 +162,7 @@ export class Session {
   /** Key identifying document + plan-affecting settings, for checkpoints. */
   planKey = $derived.by(() =>
     this.doc
-      ? hash(this.doc.text + JSON.stringify([this.layout, this.motion, this.opts.groupBy, this.opts.reorder, this.opts.reverse, this.opts.disabledGroups, this.opts.tolerance]))
+      ? hash(this.doc.text + JSON.stringify([this.layout, this.motion, this.opts.groupBy, this.opts.reorder, this.opts.reverse, this.opts.disabledGroups, this.opts.tolerance, this.opts.passes, this.machine.penDownSettleMs]))
       : "",
   );
 
@@ -265,6 +281,22 @@ export class Session {
     const [a, b] = this.opts.landscape ? [h, w] : [w, h];
     this.layout.pageW = a;
     this.layout.pageH = b;
+  }
+
+  applyPreset(name: string) {
+    const p = PRESETS[name];
+    if (!p) return;
+    this.opts.preset = name;
+    Object.assign(this.motion, p.motion);
+    this.machine.penDownSettleMs = p.settleMs;
+  }
+
+  /** Pen pressure as shown to the user: how far below the top the pen is lowered (0–100). */
+  get pressure(): number {
+    return 100 - this.machine.penDownPct;
+  }
+  set pressure(v: number) {
+    this.machine.penDownPct = Math.max(0, Math.min(100, Math.round(100 - v)));
   }
 
   toggleGroup(key: string, on: boolean) {
@@ -495,6 +527,12 @@ export class Session {
     };
     this.checkpoint = cp;
     await idbSet("checkpoint", cp);
+  }
+
+  scrub(t: number) {
+    if (this.locked) return;
+    this.playhead = t;
+    if (this.run.state === "idle") this.run = { state: "idle", message: "" };
   }
 
   pause() {

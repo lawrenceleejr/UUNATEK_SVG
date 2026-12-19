@@ -29,7 +29,7 @@
 <style>
   .num {
     display: grid;
-    grid-template-columns: 1fr 5.5em 2.6em;
+    grid-template-columns: 1fr 5em 2.8em;
     align-items: baseline;
     gap: 0.4em;
   }
@@ -39,6 +39,6 @@
   }
   .unit {
     color: var(--muted);
-    font-size: var(--f-1);
+    font-size: var(--f-2);
   }
 </style>

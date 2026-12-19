@@ -3,7 +3,7 @@
    * True-scale preview. Ink already plotted (or before the playhead) is drawn in the
    * pen's colour; the remainder in light grey; pen-up travel as hairlines.
    */
-  import { onMount, untrack } from "svelte";
+  import { onMount, untrack, type Snippet } from "svelte";
   import type { Pt } from "../core/geom";
   import { pointAt } from "../core/geom";
   import type { Job } from "../core/job";
@@ -19,9 +19,12 @@
     pen: Pt | null;
     penDown: boolean;
     showTravel: boolean;
+    /** Content centred on the paper (e.g. the empty-state prompt). */
+    children?: Snippet;
   }
 
-  let { job, paper, margin, travel, progress, pen, penDown, showTravel }: Props = $props();
+  let { job, paper, margin, travel, progress, pen, penDown, showTravel, children }: Props = $props();
+  let paperCenter = $state({ x: 0, y: 0 });
 
   let host: HTMLDivElement;
   let canvas: HTMLCanvasElement;
@@ -34,8 +37,8 @@
   let inkJob: Job | null = null;
   let view = { s: 1, ox: 0, oy: 0 };
 
-  const PENDING = "#c9c9c4";
-  const TRAVEL = "#d8d8d2";
+  const PENDING = "#cfcabd";
+  const TRAVEL = "rgba(124, 146, 178, 0.5)";
 
   function inkColor(c: string): string {
     if (!c) return "#1a1a1a";
@@ -56,6 +59,7 @@
       ox: (size.w - (maxX - minX) * s) / 2 - minX * s,
       oy: (size.h - (maxY - minY) * s) / 2 - minY * s,
     };
+    paperCenter = { x: view.ox + (paper.x + paper.w / 2) * s, y: view.oy + (paper.y + paper.h / 2) * s };
   }
 
   function mk(): HTMLCanvasElement {
@@ -118,22 +122,23 @@
     const px = 1 / view.s; // one CSS pixel in mm
     // Travel envelope
     g.setLineDash([3 * px, 3 * px]);
-    g.strokeStyle = "#bdbdb6";
-    g.lineWidth = 0.75 * px;
+    g.strokeStyle = "#45423c";
+    g.lineWidth = 1 * px;
     g.strokeRect(0, 0, travel.w, travel.h);
     g.setLineDash([]);
     // Paper
-    g.fillStyle = "#ffffff";
+    g.fillStyle = "#f4f1e8";
     g.fillRect(paper.x, paper.y, paper.w, paper.h);
-    g.strokeStyle = "#9a9a94";
-    g.lineWidth = 0.75 * px;
-    g.strokeRect(paper.x, paper.y, paper.w, paper.h);
     if (margin > 0) {
-      g.strokeStyle = "#ecece6";
+      g.setLineDash([2 * px, 3 * px]);
+      g.strokeStyle = "#dcd7ca";
+      g.lineWidth = 0.75 * px;
       g.strokeRect(paper.x + margin, paper.y + margin, paper.w - 2 * margin, paper.h - 2 * margin);
+      g.setLineDash([]);
     }
     // Home marker
-    g.strokeStyle = "#8a8a84";
+    g.lineWidth = 1 * px;
+    g.strokeStyle = "#8f8a7e";
     g.beginPath();
     g.moveTo(0, 0);
     g.lineTo(8 * px, 0);
@@ -191,9 +196,9 @@
       g.beginPath();
       g.arc(x, y, (penDown ? 3.5 : 3) * size.dpr, 0, Math.PI * 2);
       g.lineWidth = 1.25 * size.dpr;
-      g.strokeStyle = "#a3201c";
+      g.strokeStyle = "#ec6b3f";
       if (penDown) {
-        g.fillStyle = "#a3201c";
+        g.fillStyle = "#ec6b3f";
         g.fill();
       } else g.stroke();
     }
@@ -237,6 +242,9 @@
     height={Math.round(size.h * size.dpr)}
     style="width:{size.w}px;height:{size.h}px"
   ></canvas>
+  {#if children}
+    <div class="center" style="left:{paperCenter.x}px;top:{paperCenter.y}px">{@render children()}</div>
+  {/if}
 </div>
 
 <style>
@@ -246,6 +254,12 @@
     height: 100%;
     min-height: 320px;
     overflow: hidden;
+  }
+  .center {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    text-align: center;
+    white-space: nowrap;
   }
   canvas {
     position: absolute;

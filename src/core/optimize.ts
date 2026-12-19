@@ -145,3 +145,21 @@ function greedy(strokes: Stroke[], start: Pt, allowReverse: boolean): Stroke[] {
   }
   return out;
 }
+
+/**
+ * Draw every stroke `passes` times, alternating direction so the pen stays down
+ * between passes (useful for faint pens or rough paper).
+ */
+export function expandPasses(ord: Ordered, passes: number): Ordered {
+  const n = Math.max(1, Math.floor(passes));
+  if (n === 1) return ord;
+  const strokes: Stroke[] = [];
+  const group: string[] = [];
+  ord.strokes.forEach((s, i) => {
+    for (let k = 0; k < n; k++) {
+      strokes.push(k % 2 === 0 ? s : { ...s, pts: s.pts.slice().reverse() });
+      group.push(ord.group[i]);
+    }
+  });
+  return { strokes, group };
+}

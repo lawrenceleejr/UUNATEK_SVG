@@ -1,6 +1,13 @@
 # iDraw H SE plotter app: plan (draft for discussion)
 
-Status: proposal. Nothing here is built yet.
+Status: **built as a browser-only app** (decision: no Tauri, no Rust). The sections below
+are the original proposal. Where the browser-only build differs, the "Decision" notes say how.
+
+> **Decision (browser-only):** The app is a static site on GitHub Pages. It talks to the
+> plotter with Web Serial (Chrome, Edge, Arc, Brave). The core is TypeScript instead of Rust:
+> SVG import, layout, ordering, motion planning and EBB generation are in `src/core`, the
+> device layer is in `src/device`, and the UI is Svelte in `src/ui`. There is no native
+> driver step: the EBB is USB CDC, so macOS has the driver built in.
 
 ## 1. What we know about the hardware
 

@@ -58,22 +58,22 @@
     for (let i = 0; i < n; i++) {
       const h = Math.min(1, bins[i]) * bh;
       if (h <= 0) continue;
-      g.fillStyle = (i + 0.5) * bw <= xT ? "#3b3b38" : "#b9b9b2";
+      g.fillStyle = (i + 0.5) * bw <= xT ? "#e9e5db" : "#4a4740";
       g.fillRect(i * bw, top + bh - h, Math.max(1, bw - 0.5), h);
     }
     // baseline
-    g.fillStyle = "#9a9a94";
-    g.fillRect(0, top + bh + 0.5, w, 0.5);
+    g.fillStyle = "#45423c";
+    g.fillRect(0, top + bh + 0.5, w, 1);
     // pen-change ticks
-    g.fillStyle = "#3b3b38";
+    g.fillStyle = "#8f8a7e";
     for (const p of pauses) {
       const x = D > 0 ? (p / D) * w : 0;
       g.fillRect(Math.round(x), top + bh + 1, 1, 6);
     }
     // playhead
     if (D > 0) {
-      g.fillStyle = "#a3201c";
-      g.fillRect(Math.round(xT) - 0.5, 0, 1.5, H);
+      g.fillStyle = "#ec6b3f";
+      g.fillRect(Math.round(xT) - 1, 0, 2, H);
     }
   }
 
@@ -165,7 +165,7 @@
     cursor: default;
   }
   canvas:focus-visible {
-    outline: 1px dotted #a3201c;
+    outline: 1px dotted var(--accent);
     outline-offset: 2px;
   }
 </style>

@@ -1,1 +1,70 @@
-# UUNATEK_SVG
+# iDraw Studio
+
+**Open the app: <https://lawrenceleejr.github.io/UUNATEK_SVG/>**
+
+Plot SVG files on a **UUNA TEK iDraw H SE** pen plotter straight from your browser.
+There's nothing to install and no drivers: plug the plotter in over USB, drop in an SVG,
+preview it, and press Plot.
+
+- **Preview at true scale** on the paper, with pen-up travel shown as hairlines.
+- **Scrub the timeline** to see the drawing at any moment. Then *Plot from here* to redo
+  part of a drawing, or *Move pen here* to check alignment on the paper.
+- **Pause and resume.** Use the Pause button or the plotter's own button. Progress is saved
+  continuously, so you can resume after a USB unplug or a browser reload.
+- **Pen & speed:** drawing and travel speed, pen pressure, lift height, ink-settle pause,
+  multiple passes, and presets (fine liner, gel, marker, brush pen, fast draft).
+- **Multiple pens:** strokes are grouped by Inkscape layer or stroke colour. The plot
+  pauses for a pen change between groups.
+- **Simulator:** try everything without a plotter.
+
+## Quick start (Mac)
+
+1. Open the app in **Chrome, Edge, Arc or Brave**. Safari and Firefox don't support
+   [Web Serial](https://developer.mozilla.org/docs/Web/API/Web_Serial_API), the browser API
+   used to talk to USB devices. The preview and simulator still work there.
+2. Turn the plotter on and connect it to the Mac with USB. The H SE's EBB controller is a
+   standard USB serial device, so macOS needs no driver.
+3. Click **Connect USB** and choose the plotter. Next time it reconnects automatically
+   when plugged in.
+4. Under **Setup → Move the pen & set home**, press *Release motors*, slide the carriage to
+   the top-left corner, then press *Set home here*.
+5. Drop an SVG on the page, adjust **Pen & speed** and **Page**, and press **Plot**.
+
+### First-time checks
+
+- **Direction:** under *Setup → Machine & direction check*, jog → 10 mm. The pen should move
+  right, and ↓ should move it toward you. If not, toggle *Invert X/Y* or *Swap motors*.
+- **Pen pressure:** use *Test pen down / up* while adjusting *Pen pressure* and
+  *Lift height*.
+- **Plotter not in the port list:** click *Show all serial ports*. If it still doesn't
+  appear, check System Information → USB. A CH340-based board would need the
+  [WCH driver](https://www.wch-ic.com/downloads/CH34XSER_MAC_ZIP.html). macOS asks you to
+  approve it in System Settings → Privacy & Security.
+
+## How it works
+
+Everything runs in the page, written in TypeScript:
+
+| Module | Role |
+|---|---|
+| `src/core/svg/` | SVG import: transforms, units, `viewBox`, `<use>`, CSS classes, Inkscape layers. Curves are flattened to 0.02 mm. |
+| `src/core/layout.ts` | Paper size, placement, scale, rotation and clipping. |
+| `src/core/optimize.ts` | Nearest-neighbour stroke ordering with reversal, plus passes. |
+| `src/core/job.ts` | Trapezoidal motion planning with cornering, then EBB `SM` / `SP` commands. Each command is tagged with its time and drawing progress; preview, scrubbing and resume are all built from this. |
+| `src/core/machine.ts` | iDraw H SE config: CoreXY, 80 steps/mm, servo range. |
+| `src/device/` | Web Serial transport, EBB protocol client, plot runner (pause/resume, pen changes, hardware button), and a virtual EBB used by the tests and the Simulate button. |
+| `src/ui/` | Svelte interface. |
+
+## Development
+
+```sh
+npm install
+npm run dev     # http://localhost:5173
+npm test        # unit + simulated-plotter tests
+npm run check   # type check
+npm run build   # static site in dist/
+```
+
+Every push runs CI. Pushes to `main` deploy to GitHub Pages.
+
+See [`docs/PLAN.md`](docs/PLAN.md) for the design notes.

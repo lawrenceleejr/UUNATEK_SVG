@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { bboxOf, type Stroke } from "../src/core/geom";
 import { clipPolyline, layout, type LayoutSettings } from "../src/core/layout";
-import { orderStrokes, travelLength } from "../src/core/optimize";
+import { expandPasses, orderStrokes, travelLength } from "../src/core/optimize";
 
 const L: LayoutSettings = {
   pageW: 200, pageH: 100, margin: 10, fit: "fit", scale: 1, rotate: 0, offsetX: 5, offsetY: 7, clip: true,
@@ -64,5 +64,13 @@ describe("ordering", () => {
     expect(o.group).toEqual(["b", "a", "a"]);
     const o2 = orderStrokes(strokes, { x: 0, y: 0 }, { reorder: true, allowReverse: true, groupBy: "layer", groups: ["a"] });
     expect(o2.strokes).toHaveLength(2);
+  });
+});
+
+describe("passes", () => {
+  it("repeats strokes with alternating direction", () => {
+    const o = expandPasses({ strokes: [S([[0, 0], [10, 0]])], group: ["g"] }, 3);
+    expect(o.strokes.map((s) => s.pts[0].x)).toEqual([0, 10, 0]);
+    expect(o.group).toEqual(["g", "g", "g"]);
   });
 });
