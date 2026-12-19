@@ -8,12 +8,14 @@
   import { PRESETS, Session } from "./ui/session.svelte";
   import Slider from "./ui/Slider.svelte";
   import Timeline from "./ui/Timeline.svelte";
+  import { posterSize } from "./core/sheets";
 
   const S = new Session();
 
   let fileInput: HTMLInputElement;
   let dragOver = $state(false);
   let jogStep = $state(10);
+  let openPen = $state<string | null>(null);
 
   onMount(() => {
     void S.restore();
@@ -173,6 +175,16 @@
         <p class="note accent">{S.laidOut.clipped} stroke(s) cross the paper edge and were clipped.</p>
       {/if}
     {/if}
+    <fieldset disabled={S.locked} class="cleanup">
+      <label class="check">
+        <input type="checkbox" bind:checked={S.opts.dedupe} /> Remove overlapping lines
+        {#if S.opts.dedupe && S.cleaned && S.cleaned.dedupedMm > 0.5}<span class="muted mono small">−{fmtLen(S.cleaned.dedupedMm).join(" ")}</span>{/if}
+      </label>
+      <label class="check" title="Lines under filled shapes higher in the SVG are cut away, as they would look on screen.">
+        <input type="checkbox" bind:checked={S.opts.occlude} /> Hide lines under filled shapes
+        {#if S.opts.occlude && S.cleaned && S.cleaned.hiddenMm > 0.5}<span class="muted mono small">−{fmtLen(S.cleaned.hiddenMm).join(" ")}</span>{/if}
+      </label>
+    </fieldset>
 
     <!-- Pen & speed -->
     <h2>Pen &amp; speed</h2>
@@ -264,10 +276,11 @@
     <!-- Pens / layers -->
     {#if S.groups.length > 1 || S.opts.groupBy !== "auto"}
       <h2>Pens</h2>
-      <fieldset disabled={S.locked}>
+      <p class="note muted">Each group can have its own pen: click its settings to change speed, pressure and passes.</p>
+      <fieldset disabled={S.plotting}>
         <div class="field">
           <span>Group by</span>
-          <select bind:value={S.opts.groupBy}>
+          <select bind:value={S.opts.groupBy} disabled={S.locked}>
             <option value="auto">Auto ({S.groupBy})</option>
             <option value="layer">Inkscape layer</option>
             <option value="color">Stroke colour</option>
@@ -276,14 +289,42 @@
         </div>
         <ul class="groups">
           {#each S.groups as g, i}
-            <li>
-              <label class="check">
-                <input type="checkbox" checked={!S.opts.disabledGroups.includes(g.key)} onchange={(e) => S.toggleGroup(g.key, (e.target as HTMLInputElement).checked)} />
-                <span class="sw" style="background:{g.color || '#e9e5db'}"></span>
-                <span class="mono muted">{i + 1}</span>
-                <span class="gname">{S.groupLabel(g.key)}</span>
-                <span class="muted mono small">{g.count}</span>
-              </label>
+            {@const pen = S.groupPen(g.key)}
+            {@const cfg = S.groupConfig(g.key, S.machine, S.motion)}
+            {@const custom = Object.keys(pen).length > 0}
+            <li class:open={openPen === g.key}>
+              <div class="grow">
+                <label class="check">
+                  <input type="checkbox" disabled={S.locked} checked={!S.opts.disabledGroups.includes(g.key)} onchange={(e) => S.toggleGroup(g.key, (e.target as HTMLInputElement).checked)} />
+                  <span class="sw" style="background:{g.color || '#e9e5db'}"></span>
+                  <span class="mono muted">{i + 1}</span>
+                  <span class="gname">{S.groupLabel(g.key)}</span>
+                </label>
+                <button class="link small pen-toggle" class:custom onclick={() => (openPen = openPen === g.key ? null : g.key)}
+                  aria-expanded={openPen === g.key} title="Pen settings for this group">
+                  <span class="mono">{cfg.motion.speedDown}</span><small>mm/s</small>
+                  <span class="mono">{100 - cfg.machine.penDownPct}</span><small>%</small>
+                  {#if (pen.passes ?? S.opts.passes) > 1}<span class="mono">×{pen.passes ?? S.opts.passes}</span>{/if}
+                </button>
+              </div>
+              {#if openPen === g.key}
+                <div class="pen-panel">
+                  <div class="chips">
+                    {#each Object.entries(PRESETS) as [key, p]}
+                      <button class="chip" class:on={pen.preset === key} onclick={() => S.applyPresetToGroup(g.key, key)}>{p.label}</button>
+                    {/each}
+                  </div>
+                  <Slider label="Speed" min={1} max={150} unit="mm/s"
+                    bind:value={() => cfg.motion.speedDown, (v) => S.setGroupPen(g.key, { speedDown: v, preset: undefined })} />
+                  <Slider label="Pressure" min={0} max={100} unit="%"
+                    bind:value={() => 100 - cfg.machine.penDownPct, (v) => S.setGroupPen(g.key, { penDownPct: Math.round(100 - v) })} />
+                  <Slider label="Ink settle" min={0} max={1000} step={10} unit="ms"
+                    bind:value={() => cfg.machine.penDownSettleMs, (v) => S.setGroupPen(g.key, { penDownSettleMs: v, preset: undefined })} />
+                  <Slider label="Passes" min={1} max={5} unit="×" disabled={S.locked}
+                    bind:value={() => pen.passes ?? S.opts.passes, (v) => S.setGroupPen(g.key, { passes: v })} />
+                  {#if custom}<button class="link small" onclick={() => S.clearGroupPen(g.key)}>Use the main pen settings</button>{/if}
+                </div>
+              {/if}
             </li>
           {/each}
         </ul>
@@ -291,6 +332,63 @@
           <label class="check"><input type="checkbox" bind:checked={S.opts.pauseBetweenGroups} /> Pause to change pen between groups</label>
         {/if}
       </fieldset>
+    {/if}
+
+    <!-- Sheets -->
+    <h2>Sheets</h2>
+    <fieldset disabled={S.locked}>
+      <div class="seg" role="radiogroup" aria-label="Sheet mode">
+        {#each [["single", "One sheet"], ["edition", "Edition"], ["tiles", "Tiles"]] as [v, label]}
+          <button class="chip" class:on={S.opts.sheets.mode === v} role="radio" aria-checked={S.opts.sheets.mode === v}
+            onclick={() => { S.opts.sheets.mode = v as typeof S.opts.sheets.mode; S.setSheet(0); }}>{label}</button>
+        {/each}
+      </div>
+      {#if S.opts.sheets.mode === "edition"}
+        <p class="note muted">The same drawing on several sheets. After each one, load fresh paper and plot the next.</p>
+        <Num label="Copies" bind:value={S.opts.sheets.copies} min={1} max={999} step={1} />
+        <Num label="First number" bind:value={S.opts.sheets.startNumber} min={1} max={9999} step={1} />
+      {:else if S.opts.sheets.mode === "tiles"}
+        {@const poster = posterSize(S.layout, S.opts.sheets)}
+        <p class="note muted">
+          One large drawing split over several sheets: <span class="mono">{poster.w.toFixed(0)} × {poster.h.toFixed(0)} mm</span> in total.
+          Placement and scale now apply to the whole poster.
+        </p>
+        <Num label="Columns" bind:value={S.opts.sheets.cols} min={1} max={10} step={1} />
+        <Num label="Rows" bind:value={S.opts.sheets.rows} min={1} max={10} step={1} />
+        <Num label="Overlap" bind:value={S.opts.sheets.overlap} unit="mm" min={0} max={50} step={1} />
+        <label class="check"><input type="checkbox" bind:checked={S.opts.sheets.marks} /> Alignment marks in the margins</label>
+      {/if}
+      {#if S.opts.sheets.mode !== "single"}
+        <label class="check"><input type="checkbox" bind:checked={S.opts.sheets.number} /> Number each sheet <span class="muted">(“3/25”)</span></label>
+        {#if S.opts.sheets.number}
+          <div class="field">
+            <span>Number position</span>
+            <select bind:value={S.opts.sheets.numberCorner}>
+              <option value="br">Bottom right</option><option value="bl">Bottom left</option>
+              <option value="tr">Top right</option><option value="tl">Top left</option>
+            </select>
+          </div>
+          <Num label="Number height" bind:value={S.opts.sheets.numberSize} unit="mm" min={1} max={20} step={0.5} />
+        {/if}
+      {/if}
+    </fieldset>
+    {#if S.sheetCount > 1}
+      <div class="sheetnav">
+        <button disabled={S.locked || S.sheetIndex === 0} onclick={() => S.setSheet(S.sheetIndex - 1)} aria-label="Previous sheet">‹</button>
+        <span>Sheet <span class="mono">{S.sheetIndex + 1}</span> of <span class="mono">{S.sheetCount}</span>
+          {#if S.laidOut?.label && S.opts.sheets.mode === "tiles"}<span class="muted"> · {S.laidOut.label}</span>{/if}</span>
+        <button disabled={S.locked || S.sheetIndex >= S.sheetCount - 1} onclick={() => S.setSheet(S.sheetIndex + 1)} aria-label="Next sheet">›</button>
+      </div>
+      {#if S.opts.sheets.mode === "tiles"}
+        <div class="tilemap" style="grid-template-columns: repeat({S.opts.sheets.cols}, 1fr); aspect-ratio: {posterSize(S.layout, S.opts.sheets).w} / {posterSize(S.layout, S.opts.sheets).h}">
+          {#each Array(S.sheetCount) as _, i}
+            <button class:on={i === S.sheetIndex} disabled={S.locked} onclick={() => S.setSheet(i)}
+              aria-label="Tile {String.fromCharCode(65 + Math.floor(i / S.opts.sheets.cols))}{(i % S.opts.sheets.cols) + 1}">
+              {String.fromCharCode(65 + Math.floor(i / S.opts.sheets.cols))}{(i % S.opts.sheets.cols) + 1}
+            </button>
+          {/each}
+        </div>
+      {/if}
     {/if}
 
     <!-- Setup -->
@@ -384,7 +482,7 @@
           </button>
         {:else}
           <button class="primary" disabled={!canPlot} onclick={() => S.plot()}>
-            {fromHere ? `Plot from ${fmtTime(S.playhead)}` : "Plot"}
+            {fromHere ? `Plot from ${fmtTime(S.playhead)}` : S.sheetCount > 1 ? `Plot sheet ${S.sheetIndex + 1} of ${S.sheetCount}` : "Plot"}
           </button>
           <button disabled={!connected || !S.job || S.machineBusy} onclick={() => S.moveToPlayhead()} title="Pen-up move to the playhead position">
             Move pen here
@@ -598,8 +696,88 @@
     padding: 0;
     margin: 0.4em 0;
   }
-  .groups .gname {
+  .groups li {
+    padding: 0.15rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .groups li:last-child {
+    border-bottom: none;
+  }
+  .grow {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5em;
+  }
+  .grow label {
     flex: 1;
+    min-width: 0;
+  }
+  .groups .gname {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pen-toggle {
+    text-decoration: none;
+    white-space: nowrap;
+    display: inline-flex;
+    gap: 0.2em;
+    align-items: baseline;
+  }
+  .pen-toggle small {
+    color: var(--faint);
+    margin-right: 0.45em;
+    font-size: var(--f-2);
+  }
+  .pen-toggle.custom .mono {
+    color: var(--text);
+  }
+  .pen-panel {
+    padding: 0.4rem 0 0.6rem 1.6rem;
+  }
+  .cleanup {
+    margin-top: 0.7rem;
+  }
+  .cleanup .small {
+    margin-left: auto;
+  }
+  .seg {
+    display: flex;
+    gap: 0.35rem;
+    margin-bottom: 0.6rem;
+  }
+  .sheetnav {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin: 0.8rem 0 0.5rem;
+    padding-top: 0.6rem;
+    border-top: 1px solid var(--rule);
+  }
+  .sheetnav button {
+    padding: 0 0.7em;
+  }
+  .tilemap {
+    display: grid;
+    gap: 3px;
+    max-width: 12rem;
+    max-height: 12rem;
+    margin: 0.3rem auto 0;
+  }
+  .tilemap button {
+    padding: 0;
+    font-size: var(--f-2);
+    font-family: var(--mono);
+    color: var(--muted);
+    border-color: var(--line);
+    border-radius: 2px;
+    min-height: 1.6rem;
+  }
+  .tilemap button.on {
+    background: var(--paper);
+    color: #1a1917;
+    border-color: var(--paper);
   }
   .sw {
     display: inline-block;

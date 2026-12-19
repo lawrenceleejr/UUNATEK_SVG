@@ -239,3 +239,38 @@ describe("audit regressions", () => {
     await expect(new Plotter(sim, M).init()).rejects.toThrow(/EBB/);
   });
 });
+
+describe("per-pen settings", () => {
+  it("switches servo pressure and speed between groups", async () => {
+    const o = orderStrokes(
+      [S([[0, 0], [50, 0]], "fine"), S([[0, 10], [50, 10]], "brush")],
+      { x: 0, y: 0 },
+      { reorder: true, allowReverse: true, groupBy: "layer" },
+    );
+    const cfg = (g: string) =>
+      g === "brush"
+        ? { machine: { ...M, penDownPct: 15 }, motion: { ...MO, speedDown: 10 } }
+        : { machine: M, motion: MO };
+    const j = buildJob(o, M, MO, { groupConfig: cfg });
+    const configs = j.cmds.filter((c) => c.kind === "config");
+    expect(configs.map((c) => c.text)).toEqual([`SC,5,${Math.round(M.servoMin + (M.servoMax - M.servoMin) * 0.15)}`]);
+    // the brush stroke is drawn 4× slower
+    const drawTime = (stroke: number) =>
+      j.cmds.filter((c) => c.kind === "move" && c.down && c.stroke === stroke).reduce((a, c) => a + c.t1 - c.t0, 0);
+    expect(drawTime(1) / drawTime(0)).toBeGreaterThan(3);
+    // config comes after the pen is lifted and before the brush stroke's pen-down
+    const iCfg = j.cmds.indexOf(configs[0]);
+    expect(j.cmds[iCfg - 1].kind === "pause" || !j.cmds[iCfg - 1].down).toBe(true);
+
+    const { sim, p } = await connect();
+    const r = await p.run(j, { onPenChange: async () => true });
+    expect(r.status).toBe("done");
+    expect(sim.servo.down).toBe(Math.round(M.servoMin + (M.servoMax - M.servoMin) * 0.15));
+  });
+
+  it("expands passes per group", async () => {
+    const { expandPasses } = await import("../src/core/optimize");
+    const o = expandPasses({ strokes: [S([[0, 0], [1, 0]], "a"), S([[0, 1], [1, 1]], "b")], group: ["a", "b"] }, (g) => (g === "b" ? 3 : 1));
+    expect(o.group).toEqual(["a", "b", "b", "b"]);
+  });
+});

@@ -14,10 +14,13 @@ import {
   timeAt,
   type Job,
 } from "../core/job";
-import { layout, PAGE_SIZES, type LayoutSettings } from "../core/layout";
+import { PAGE_SIZES, type LayoutSettings } from "../core/layout";
 import { DEFAULT_MACHINE, DEFAULT_MOTION, type MachineConfig, type MotionSettings } from "../core/machine";
 import { expandPasses, listGroups, orderStrokes, type GroupBy } from "../core/optimize";
 import { importSvg, type Drawing } from "../core/svg/import";
+import { dedupe, occlude } from "../core/cleanup";
+import type { Stroke } from "../core/geom";
+import { DEFAULT_SHEETS, layoutSheet, sheetCount, type SheetSettings } from "../core/sheets";
 import { Plotter } from "../device/plotter";
 import { SimTransport } from "../device/sim";
 import type { Transport } from "../device/transport";
@@ -37,6 +40,24 @@ export interface Options {
   simSpeed: number;
   passes: number;
   preset: string;
+  /** Remove line portions that retrace earlier lines (per layer + colour). */
+  dedupe: boolean;
+  /** Hide lines under filled shapes painted above them. */
+  occlude: boolean;
+  /** Per-pen overrides, keyed by `${groupBy}:${groupKey}`. */
+  groupPens: Record<string, GroupPen>;
+  sheets: SheetSettings;
+}
+
+/** Settings a single pen (group) can override. */
+export interface GroupPen {
+  speedDown?: number;
+  accelDown?: number;
+  cornering?: number;
+  penDownPct?: number;
+  penDownSettleMs?: number;
+  passes?: number;
+  preset?: string;
 }
 
 /** Pen presets: motion + ink-settle settings that suit common pens. */
@@ -73,6 +94,10 @@ export const DEFAULT_OPTIONS: Options = {
   simSpeed: 8,
   passes: 1,
   preset: "fineliner",
+  dedupe: true,
+  occlude: false,
+  groupPens: {},
+  sheets: { ...DEFAULT_SHEETS },
 };
 
 export interface Checkpoint {
@@ -85,6 +110,7 @@ export interface Checkpoint {
   layout: LayoutSettings;
   motion: MotionSettings;
   opts: Options;
+  sheetIndex?: number;
 }
 
 type RunState = "idle" | "plotting" | "pausing" | "paused" | "penchange" | "error";
@@ -130,10 +156,47 @@ export class Session {
     });
   });
 
-  laidOut = $derived.by(() => {
+  /** Strokes after duplicate / hidden-line removal, with how much was removed. */
+  cleaned = $derived.by((): { strokes: Stroke[]; dedupedMm: number; hiddenMm: number } | null => {
     const d = this.imported.drawing;
     if (!d) return null;
-    return layout(d.strokes, d.widthMm, d.heightMm, this.layout);
+    let strokes = d.strokes;
+    let hiddenMm = 0;
+    let dedupedMm = 0;
+    if (this.opts.occlude) {
+      const r = occlude(strokes, d.fills);
+      strokes = r.strokes;
+      hiddenMm = r.stats.removedMm;
+    }
+    if (this.opts.dedupe) {
+      // Per layer + colour, so different pens never cancel each other out.
+      const parts = new Map<string, Stroke[]>();
+      for (const st of strokes) {
+        const k = st.layer + "\u0000" + st.color;
+        let l = parts.get(k);
+        if (!l) parts.set(k, (l = []));
+        l.push(st);
+      }
+      const out: Stroke[] = [];
+      for (const l of parts.values()) {
+        const r = dedupe(l);
+        out.push(...r.strokes);
+        dedupedMm += r.stats.removedMm;
+      }
+      strokes = out;
+    }
+    return { strokes, dedupedMm, hiddenMm };
+  });
+
+  /** Which sheet (edition copy or tile) is shown and plotted next. */
+  sheetIndex = $state(0);
+  sheetCount = $derived(sheetCount(this.opts.sheets));
+
+  laidOut = $derived.by(() => {
+    const d = this.imported.drawing;
+    const c = this.cleaned;
+    if (!d || !c) return null;
+    return layoutSheet(c.strokes, d.widthMm, d.heightMm, this.layout, this.opts.sheets, Math.min(this.sheetIndex, this.sheetCount - 1));
   });
 
   job = $derived.by((): Job | null => {
@@ -142,20 +205,30 @@ export class Session {
     const home = { x: 0, y: 0 };
     const disabled = new Set(this.opts.disabledGroups);
     const groups = this.groups.map((g) => g.key).filter((k) => !disabled.has(k));
+    // Numbering and alignment marks are drawn with the last pen.
+    const lastKey = groups[groups.length - 1] ?? "";
+    const extras = L.extras.map((e) => ({
+      ...e,
+      layer: this.groupBy === "layer" ? lastKey : e.layer,
+      color: this.groupBy === "color" ? lastKey : e.color,
+    }));
     const ord = expandPasses(
-      orderStrokes(L.strokes, home, {
+      orderStrokes([...L.strokes, ...extras], home, {
         reorder: this.opts.reorder,
         allowReverse: this.opts.reverse,
         groupBy: this.groupBy,
         groups,
       }),
-      this.opts.passes,
+      (g) => this.groupPen(g).passes ?? this.opts.passes,
     );
-    return buildJob(ord, $state.snapshot(this.machine), $state.snapshot(this.motion), {
+    const machine = $state.snapshot(this.machine);
+    const motion = $state.snapshot(this.motion);
+    return buildJob(ord, machine, motion, {
       start: home,
       home,
       pauseBetweenGroups: this.opts.pauseBetweenGroups,
       groupLabel: (k) => this.groupLabel(k),
+      groupConfig: (g) => this.groupConfig(g, machine, motion),
     });
   });
 
@@ -164,7 +237,23 @@ export class Session {
     this.doc
       ? // Only settings that change *which lines are drawn, in what order* — speed and
         // pen settings may change between pause and resume.
-        hash(this.doc.text + JSON.stringify([this.layout, this.opts.groupBy, this.opts.reorder, this.opts.reverse, this.opts.disabledGroups, this.opts.tolerance, this.opts.passes]))
+        hash(
+          this.doc.text +
+            JSON.stringify([
+              this.layout,
+              this.opts.groupBy,
+              this.opts.reorder,
+              this.opts.reverse,
+              this.opts.disabledGroups,
+              this.opts.tolerance,
+              this.opts.passes,
+              this.opts.dedupe,
+              this.opts.occlude,
+              this.opts.sheets,
+              this.sheetIndex,
+              Object.entries(this.opts.groupPens).map(([k, v]) => [k, v.passes]),
+            ]),
+        )
       : "",
   );
 
@@ -234,6 +323,7 @@ export class Session {
       this.layout = { ...DEFAULT_LAYOUT, ...cp.layout };
       this.motion = { ...DEFAULT_MOTION, ...cp.motion };
       this.opts = { ...DEFAULT_OPTIONS, ...cp.opts };
+      this.sheetIndex = cp.sheetIndex ?? 0;
       this.checkpoint = cp;
     }
     if (this.serialSupported) {
@@ -267,6 +357,7 @@ export class Session {
     if (this.locked) return;
     this.doc = { name, text };
     this.opts.disabledGroups = [];
+    this.sheetIndex = 0;
     this.playhead = 0;
     this.plotProgress = { stroke: 0, s: 0 };
     await idbSet("doc", { name, text });
@@ -289,6 +380,64 @@ export class Session {
     const [a, b] = this.opts.landscape ? [h, w] : [w, h];
     this.layout.pageW = a;
     this.layout.pageH = b;
+  }
+
+  // ---------------------------------------------------------------- per-pen settings
+  private penKey(g: string) {
+    return `${this.groupBy}:${g}`;
+  }
+
+  groupPen(g: string): GroupPen {
+    return this.opts.groupPens[this.penKey(g)] ?? {};
+  }
+
+  setGroupPen(g: string, patch: GroupPen) {
+    const k = this.penKey(g);
+    this.opts.groupPens = { ...this.opts.groupPens, [k]: { ...(this.opts.groupPens[k] ?? {}), ...patch } };
+  }
+
+  clearGroupPen(g: string) {
+    const next = { ...this.opts.groupPens };
+    delete next[this.penKey(g)];
+    this.opts.groupPens = next;
+  }
+
+  applyPresetToGroup(g: string, name: string) {
+    const p = PRESETS[name];
+    if (!p) return;
+    this.setGroupPen(g, {
+      preset: name,
+      speedDown: p.motion.speedDown,
+      accelDown: p.motion.accelDown,
+      cornering: p.motion.cornering,
+      penDownSettleMs: p.settleMs,
+    });
+  }
+
+  /** Effective machine + motion settings for one pen group. */
+  groupConfig(g: string, machine: MachineConfig, motion: MotionSettings) {
+    const o = this.groupPen(g);
+    return {
+      machine: {
+        ...machine,
+        ...(o.penDownPct != null ? { penDownPct: o.penDownPct } : {}),
+        ...(o.penDownSettleMs != null ? { penDownSettleMs: o.penDownSettleMs } : {}),
+      },
+      motion: {
+        ...motion,
+        ...(o.speedDown != null ? { speedDown: o.speedDown } : {}),
+        ...(o.accelDown != null ? { accelDown: o.accelDown } : {}),
+        ...(o.cornering != null ? { cornering: o.cornering } : {}),
+      },
+    };
+  }
+
+  // ---------------------------------------------------------------- sheets
+  setSheet(i: number) {
+    if (this.locked) return;
+    this.sheetIndex = Math.max(0, Math.min(this.sheetCount - 1, i));
+    this.playhead = 0;
+    if (this.run.state === "idle") this.run = { state: "idle", message: "" };
   }
 
   applyPreset(name: string) {
@@ -452,6 +601,7 @@ export class Session {
       home: base.home,
       pauseBetweenGroups: this.opts.pauseBetweenGroups,
       groupLabel: (k) => this.groupLabel(k),
+      groupConfig: (g) => this.groupConfig(g, p.machine, motion),
     });
     const t0 = timeAt(base, stroke, s);
     this.pauseRequested = false;
@@ -494,13 +644,22 @@ export class Session {
     });
 
     if (result.status === "done") {
-      this.run = { state: "idle", message: "Plot finished." };
-      this.plotProgress = { stroke: base.strokes.length, s: 0 };
-      this.playhead = base.duration;
       this.plotPenDown = false;
       this.checkpoint = null;
       await idbDel("checkpoint");
       this.activeJob = null;
+      const n = this.sheetCount;
+      if (n > 1 && this.sheetIndex < n - 1) {
+        const done = this.sheetIndex + 1;
+        this.sheetIndex = done;
+        this.playhead = 0;
+        this.plotProgress = { stroke: 0, s: 0 };
+        this.run = { state: "idle", message: `Sheet ${done} of ${n} done. Load a fresh sheet, then plot sheet ${done + 1}.` };
+      } else {
+        this.run = { state: "idle", message: n > 1 ? `All ${n} sheets done.` : "Plot finished." };
+        this.plotProgress = { stroke: base.strokes.length, s: 0 };
+        this.playhead = base.duration;
+      }
       return;
     }
     const last = result.lastIdx;
@@ -533,6 +692,7 @@ export class Session {
       layout: $state.snapshot(this.layout),
       motion: $state.snapshot(this.motion),
       opts: $state.snapshot(this.opts),
+      sheetIndex: this.sheetIndex,
     };
     this.checkpoint = cp;
     await idbSet("checkpoint", cp);

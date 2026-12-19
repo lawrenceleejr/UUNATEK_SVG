@@ -7,10 +7,10 @@
  * (stroke index + arclength).
  */
 import { cumulative, dist, pointAt, pointSegDist, tailFrom, type Pt, type Stroke } from "./geom";
-import { ebb, maxSpeedFor, penDelay, toSteps, type MachineConfig, type MotionSettings } from "./machine";
+import { ebb, maxSpeedFor, penDelay, servoPos, toSteps, type MachineConfig, type MotionSettings } from "./machine";
 import type { Ordered } from "./optimize";
 
-export type CmdKind = "move" | "pen" | "pause";
+export type CmdKind = "move" | "pen" | "pause" | "config";
 
 export interface JobCmd {
   kind: CmdKind;
@@ -143,13 +143,34 @@ class Emitter {
   drawLen = 0;
   travelLen = 0;
 
+  /** Servo positions the plotter currently holds (SC,4 / SC,5). */
+  servoUp: number;
+  servoDown: number;
+
   constructor(
     start: Pt,
-    private m: MachineConfig,
-    private mo: MotionSettings,
+    public m: MachineConfig,
+    public mo: MotionSettings,
   ) {
     this.pos = { ...start };
     this.steps = toSteps(start, m);
+    this.servoUp = servoPos(m.penUpPct, m);
+    this.servoDown = servoPos(m.penDownPct, m);
+  }
+
+  /** Switch pen settings (between pen groups). Emits servo changes only when needed. */
+  configure(m: MachineConfig, mo: MotionSettings, stroke: number) {
+    this.m = m;
+    this.mo = mo;
+    const up = servoPos(m.penUpPct, m);
+    const down = servoPos(m.penDownPct, m);
+    const t = this.ms / 1000;
+    const push = (text: string) =>
+      this.cmds.push({ kind: "config", text, t0: t, t1: t, x: this.pos.x, y: this.pos.y, down: this.down, stroke, s: 0 });
+    if (up !== this.servoUp) push(`SC,4,${up}`);
+    if (down !== this.servoDown) push(`SC,5,${down}`);
+    this.servoUp = up;
+    this.servoDown = down;
   }
 
   pen(up: boolean, stroke: number, s: number) {
@@ -246,6 +267,8 @@ export interface BuildOptions {
   groupLabel?: (g: string) => string;
   /** Insert pen-change pauses when the group changes. */
   pauseBetweenGroups?: boolean;
+  /** Per-group pen settings (speed, pressure, …). Defaults to the global ones. */
+  groupConfig?: (g: string) => { machine: MachineConfig; motion: MotionSettings };
 }
 
 export function buildJob(ord: Ordered, m: MachineConfig, mo: MotionSettings, o: BuildOptions = {}): Job {
@@ -257,10 +280,17 @@ export function buildJob(ord: Ordered, m: MachineConfig, mo: MotionSettings, o: 
 
   let i = 0;
   while (i < strokes.length) {
-    if (i > 0 && o.pauseBetweenGroups !== false && ord.group[i] !== ord.group[i - 1]) {
+    const newGroup = i === 0 || ord.group[i] !== ord.group[i - 1];
+    if (newGroup && i > 0) {
       E.pen(true, i, 0);
-      const label = o.groupLabel ? o.groupLabel(ord.group[i]) : ord.group[i];
-      E.pause(`Change pen for “${label || "next group"}”, then continue.`, i);
+      if (o.pauseBetweenGroups !== false) {
+        const label = o.groupLabel ? o.groupLabel(ord.group[i]) : ord.group[i];
+        E.pause(`Change pen for “${label || "next group"}”, then continue.`, i);
+      }
+    }
+    if (newGroup && o.groupConfig) {
+      const c = o.groupConfig(ord.group[i]);
+      E.configure(c.machine, c.motion, i);
     }
     // Build a run of strokes joined without lifting the pen.
     const runPts: Pt[] = [];
