@@ -107,3 +107,52 @@ describe("reading order finds lines of text", () => {
     checkReading(o.strokes, u, fontSize);
   });
 });
+
+describe("reading order on a busy certificate", () => {
+  // The same certificate, plus what made a real one fail: a border of small ovals all the
+  // way round, two clouds of tiny dots beside the name (which once dragged the size
+  // estimate down so far that letters counted as artwork), and a letter-spaced line with a
+  // two-letter word.
+  let seed = 7;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const base = certificate().replace("</svg>", "");
+  let extra = "";
+  const groups: Record<string, number[]> = { left: [], right: [], dotsL: [], dotsR: [] };
+  let shape = 4 + LINES.length + 2 * SIG.length; // shapes in the base certificate
+  for (let y = 22; y < 190; y += 13) {
+    extra += `<ellipse cx="4" cy="${y}" rx="2" ry="4.5" fill="none" stroke="#000"/>`;
+    groups.left.push(shape++);
+    extra += `<ellipse cx="293" cy="${y}" rx="2" ry="4.5" fill="none" stroke="#000"/>`;
+    groups.right.push(shape++);
+  }
+  for (const [x0, key] of [[22, "dotsL"], [255, "dotsR"]] as const)
+    for (let i = 0; i < 300; i++) {
+      extra += `<circle cx="${(x0 + rnd() * 18).toFixed(2)}" cy="${(76 + rnd() * 18).toFixed(2)}" r="0.06" fill="none" stroke="#000"/>`;
+      groups[key].push(shape++);
+    }
+  extra += `<text x="148" y="30" font-size="3" font-family="sans-serif" text-anchor="middle" letter-spacing="1.2">THE US MUON COLLIDER</text>`;
+  const tracked = shape;
+  const d = parse(base + extra + "</svg>", { fontFor });
+
+  it("draws each dot cloud and each side of the border in one go", () => {
+    const o = orderStrokes(d.strokes, { x: 0, y: 0 }, { reorder: true, allowReverse: true, groupBy: "none", sweep: "text" });
+    for (const [name, ids] of Object.entries(groups)) {
+      const set = new Set(ids);
+      const at = o.strokes.map((s, i) => (set.has(s.shape!) ? i : -1)).filter((i) => i >= 0);
+      expect(at.length, name).toBe(ids.length);
+      expect(at[at.length - 1] - at[0] + 1, `${name} drawn without interruption`).toBe(ids.length);
+    }
+  });
+
+  it("still writes every line in order, the letter-spaced one first", () => {
+    const o = orderStrokes(d.strokes, { x: 0, y: 0 }, { reorder: true, allowReverse: true, groupBy: "none", sweep: "text" });
+    const top = o.strokes.filter((s) => s.shape === tracked);
+    expect(top.length).toBeGreaterThan(10);
+    // The top line, left to right, before anything of the main lines.
+    const firstMain = o.strokes.findIndex((s) => lineRank(s.shape!) !== null);
+    expect(o.strokes.indexOf(top[top.length - 1])).toBeLessThan(firstMain);
+    const xs = top.map((s) => Math.min(...s.pts.map((p) => p.x)));
+    for (let i = 1; i < xs.length; i++) expect(xs[i]).toBeGreaterThan(xs[i - 1] - 3);
+    checkReading(o.strokes, (s) => Math.min(...s.pts.map((p) => p.x)), fontSize);
+  });
+});

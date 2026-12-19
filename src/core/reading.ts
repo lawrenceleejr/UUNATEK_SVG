@@ -2,12 +2,16 @@
  * Reading order: find the lines of text in a drawing so it can be plotted the way it reads,
  * line by line and left to right along each line, like handwriting.
  *
- * Works on bare geometry (text that was converted to paths, single-line fonts, anything):
- *  1. Strokes whose boxes touch are joined into glyph clusters (a letter, its dot, a joined
- *     word), never letting a cluster grow taller than ~1.6× its parts, so lines can't fuse.
- *  2. Clusters of similar size that sit side by side on a shared band are linked into lines.
- *  3. Lines that share a band (and small marks such as commas) form rows; rows go down the
- *     page, items along each row. Large artwork (borders, seals) stays whole, in its place.
+ * Works on bare geometry (text converted to outlines, single-line fonts, anything):
+ *  1. Strokes whose boxes touch are joined into glyph clusters (a letter and its counters,
+ *     its dot, a joined word), never letting a cluster grow much taller than its parts.
+ *  2. Clusters that sit side by side on a shared band are linked into lines. A line counts
+ *     as text if it is tall enough to write and about as tall as its tallest letter (so a
+ *     cloud of dots, which also links up, does not).
+ *  3. Everything else is drawing: pieces near each other form one drawing (a scatter plot,
+ *     one side of an ornamental border), drawn whole in its place.
+ *  4. Lines sharing a band form rows, read down the page and along each row; small marks
+ *     (a full stop, an i's dot) join the row they sit in.
  *
  * Everything happens in a reading frame (u along the line, v down the page), so a design
  * that was rotated on the paper is still read the way it was designed.
@@ -57,6 +61,15 @@ class DSU {
   }
 }
 
+/** Sizes in mm. Below FLOOR a box counts as a point or a hairline. */
+const FLOOR = 0.3;
+/** Shorter than this, a "line" can't be text a pen can write (a row of dots, say). */
+const MIN_TEXT = 1;
+/** Shapes taller than this and 30 % of the page are frames and the like. */
+const BIG_MIN = 30;
+/** Pieces of a drawing closer than this (plus their size) belong together. */
+const BLOB_GAP = 1.5;
+
 const height = (b: Box) => b.v1 - b.v0;
 const join = (a: Box, b: Box): Box => ({
   u0: Math.min(a.u0, b.u0),
@@ -68,12 +81,6 @@ const join = (a: Box, b: Box): Box => ({
 const vOverlap = (a: Box, b: Box) => Math.min(a.v1, b.v1) - Math.max(a.v0, b.v0);
 /** Gap between the u ranges (negative = overlap). */
 const uGap = (a: Box, b: Box) => Math.max(a.u0, b.u0) - Math.min(a.u1, b.u1);
-
-function median(xs: number[]): number {
-  if (!xs.length) return 0;
-  const s = xs.slice().sort((a, b) => a - b);
-  return s[s.length >> 1];
-}
 
 export function findReading(strokes: Stroke[], frame: Frame = UPRIGHT): Reading {
   const n = strokes.length;
@@ -93,16 +100,23 @@ export function findReading(strokes: Stroke[], frame: Frame = UPRIGHT): Reading 
     return { u0, u1, v0, v1 };
   });
 
-  // Typical stroke height: a scale for "small" and "large". Text-heavy pages put it near
-  // the size of a letter; anything many times taller is artwork.
-  const medH = Math.max(0.2, median(boxes.map(height).filter((h) => h > 1e-6)) || 1);
-  const bigH = 8 * medH;
-  const isBig = boxes.map((b) => height(b) > bigH);
+  // Page extent: frames and other page-sized shapes are artwork, judged against the page
+  // (not against the letters, whose size varies too much on a mixed design to estimate).
+  let pv0 = Infinity, pv1 = -Infinity;
+  for (const b of boxes) {
+    if (b.v0 < pv0) pv0 = b.v0;
+    if (b.v1 > pv1) pv1 = b.v1;
+  }
+  const pageH = pv1 - pv0;
+  const isBig = boxes.map((b) => height(b) > Math.max(0.3 * pageH, BIG_MIN));
 
-  // 1. Glyph clusters: sort-and-sweep along u for touching boxes.
+  // 1. Glyph clusters: touching boxes of comparable size (a letter's outline and its
+  // counters; an accent and its letter), never growing much taller than their parts.
   const dsu = new DSU(n);
   const cbox = boxes.map((b) => ({ ...b }));
-  const padMax = 0.15 * bigH;
+  let maxH = 0;
+  for (let i = 0; i < n; i++) if (!isBig[i]) maxH = Math.max(maxH, height(boxes[i]));
+  const padMax = 0.15 * maxH + 0.05;
   const byU = [...Array(n).keys()].filter((i) => !isBig[i]).sort((a, b) => boxes[a].u0 - boxes[b].u0);
   let active: number[] = [];
   for (const i of byU) {
@@ -114,9 +128,13 @@ export function findReading(strokes: Stroke[], frame: Frame = UPRIGHT): Reading 
       if (uGap(bi, bj) > pad || -vOverlap(bi, bj) > pad) continue;
       const ri = dsu.find(i), rj = dsu.find(j);
       if (ri === rj) continue;
+      const hi = height(cbox[ri]), hj = height(cbox[rj]);
+      const big = Math.max(hi, hj, FLOOR);
+      // A letter inside a much larger shape's box isn't part of it (a letter inside a
+      // seal or a flourish): keep them apart. Dots and crossbars do join their letters.
+      if (Math.min(hi, hj) < 0.1 * big && Math.min(hi, hj) >= MIN_TEXT) continue;
       const m = join(cbox[ri], cbox[rj]);
-      const cap = 1.6 * Math.max(height(cbox[ri]), height(cbox[rj]), 0.5 * medH);
-      if (height(m) > cap) continue;
+      if (height(m) > 1.6 * big) continue;
       dsu.p[rj] = ri;
       cbox[ri] = m;
     }
@@ -134,13 +152,7 @@ export function findReading(strokes: Stroke[], frame: Frame = UPRIGHT): Reading 
     box: Box;
     idx: number[];
   }
-  const clusters: Cluster[] = [...clusterOf].map(([r, idx]) => ({ box: cbox[r], idx }));
-  const art: Cluster[] = [];
-  for (let i = 0; i < n; i++) if (isBig[i]) art.push({ box: boxes[i], idx: [i] });
-  // A cluster that is itself far taller than a letter (a seal, a frame of short strokes)
-  // is artwork, not text.
-  const text: Cluster[] = [];
-  for (const c of clusters) (height(c.box) > bigH ? art : text).push(c);
+  const text: Cluster[] = [...clusterOf].map(([r, idx]) => ({ box: cbox[r], idx }));
 
   // 2. Lines: link side-by-side clusters that share a band.
   const m = text.length;
@@ -157,8 +169,9 @@ export function findReading(strokes: Stroke[], frame: Frame = UPRIGHT): Reading 
       const ov = vOverlap(a, b);
       if (ov < 0.5 * lo - 1e-9) continue;
       const contained = ov >= lo - 1e-9;
-      if (hi > 3 * Math.max(lo, 0.25 * medH) && !contained) continue;
-      if (uGap(a, b) > 1.2 * Math.max(hi, 0.5 * medH)) continue;
+      if (hi > 3 * Math.max(lo, FLOOR) && !contained) continue;
+      // Generous: letter-spaced capitals leave wide gaps between words.
+      if (uGap(a, b) > 2 * Math.max(lo, FLOOR)) continue;
       const ri = lineDsu.find(i), rj = lineDsu.find(j);
       if (ri !== rj) lineDsu.p[rj] = ri;
     }
@@ -174,20 +187,61 @@ export function findReading(strokes: Stroke[], frame: Frame = UPRIGHT): Reading 
 
   interface Item {
     box: Box;
-    /** Clusters, for text; a single art cluster otherwise. */
+    /** Clusters, for text; the pieces of a drawing otherwise. */
     parts: Cluster[];
     art: boolean;
   }
-  const items: Item[] = [];
+  // A line of text looks like one: tall enough to write, and several letters long (or one
+  // long joined-up word). Anything else is drawing: dots, ornaments, diagrams.
+  const lines: Item[] = [];
+  const loose: Item[] = [];
   for (const members of lineOf.values()) {
     const parts = members.map((i) => text[i]);
     const box = parts.map((c) => c.box).reduce(join);
-    items.push({ box, parts, art: false });
+    const h = height(box), w = box.u1 - box.u0;
+    // Links chain: a cloud of dots can link up into one "line" as tall as the cloud. Real
+    // lines are hardly taller than their tallest letter.
+    const tallest = Math.max(...parts.map((c) => height(c.box)));
+    const isText = h >= MIN_TEXT && h <= 1.5 * tallest && (parts.length >= 2 || w >= 2.5 * h);
+    (isText ? lines : loose).push({ box, parts, art: !isText });
   }
-  for (const c of art) items.push({ box: c.box, parts: [c], art: true });
 
-  // 3. Rows, down the page. A row is seeded by its first (topmost) item; later items join
-  // if they share its band and are of a similar size, or are small marks inside its reach.
+  // 3. Drawings: pieces close to each other form one drawing (a scatter plot, one side of
+  // a border), drawn whole where it sits.
+  const blobDsu = new DSU(loose.length);
+  const lb = [...loose.keys()].sort((a, b) => loose[a].box.u0 - loose[b].box.u0);
+  let reach: number[] = [];
+  let maxLoose = 0;
+  for (const it of loose) maxLoose = Math.max(maxLoose, height(it.box), it.box.u1 - it.box.u0);
+  for (const i of lb) {
+    const a = loose[i].box;
+    reach = reach.filter((j) => loose[j].box.u1 + BLOB_GAP + maxLoose >= a.u0);
+    for (const j of reach) {
+      const b = loose[j].box;
+      const gap = BLOB_GAP + Math.min(height(a), height(b), a.u1 - a.u0 || FLOOR, b.u1 - b.u0 || FLOOR);
+      if (uGap(a, b) > gap || -vOverlap(a, b) > gap) continue;
+      const ri = blobDsu.find(i), rj = blobDsu.find(j);
+      if (ri !== rj) blobDsu.p[rj] = ri;
+    }
+    reach.push(i);
+  }
+  const blobOf = new Map<number, Item[]>();
+  loose.forEach((it, i) => {
+    const r = blobDsu.find(i);
+    let l = blobOf.get(r);
+    if (!l) blobOf.set(r, (l = []));
+    l.push(it);
+  });
+  const items: Item[] = [...lines];
+  for (const group of blobOf.values()) {
+    const parts = group.flatMap((it) => it.parts);
+    items.push({ box: parts.map((c) => c.box).reduce(join), parts, art: true });
+  }
+  for (let i = 0; i < n; i++) if (isBig[i]) items.push({ box: boxes[i], parts: [{ box: boxes[i], idx: [i] }], art: true });
+
+  // 4. Rows, down the page. A row is seeded by its first (topmost) line; later lines join
+  // if they share its band and are of a similar size. Small marks within reach of a row
+  // (a full stop, an i's dot) join it too; other drawings stand alone in their place.
   items.sort((a, b) => a.box.v0 - b.box.v0 || a.box.u0 - b.box.u0);
   interface Row {
     seed: Box;
@@ -197,38 +251,42 @@ export function findReading(strokes: Stroke[], frame: Frame = UPRIGHT): Reading 
   const rows: Row[] = [];
   for (const it of items) {
     let home: Row | null = null;
-    if (!it.art) {
-      for (let r = rows.length - 1; r >= 0 && !home; r--) {
-        const row = rows[r];
-        if (row.items[0].art) continue;
-        const s = row.seed;
-        const hs = height(s), hi = height(it.box);
-        const ov = vOverlap(s, it.box);
-        const lo = Math.min(hs, hi);
-        const similar = ov >= 0.5 * lo - 1e-9 && Math.max(hs, hi) <= 3 * Math.max(lo, 0.25 * medH);
-        const mark = hi <= 0.6 * hs && ov > -0.25 * hs && uGap(row.reach, it.box) < hs;
-        if (similar || mark) home = row;
-        // Rows far above can't take this item; stop looking.
-        if (s.v1 < it.box.v0 - 2 * Math.max(hs, hi)) break;
-      }
+    const hi = height(it.box), wi = it.box.u1 - it.box.u0;
+    for (let r = rows.length - 1; r >= 0 && !home; r--) {
+      const row = rows[r];
+      if (row.items[0].art) continue;
+      const s = row.seed;
+      const hs = height(s);
+      const ov = vOverlap(s, it.box);
+      const lo = Math.min(hs, hi);
+      const similar = !it.art && ov >= 0.5 * lo - 1e-9 && Math.max(hs, hi) <= 3 * Math.max(lo, FLOOR);
+      const mark = hi <= 0.6 * hs && wi <= 0.6 * hs && ov > -0.25 * hs && uGap(row.reach, it.box) < 0.5 * hs;
+      if (similar || mark) home = row;
+      // Rows far above can't take this item; stop looking.
+      if (s.v1 < it.box.v0 - 2 * Math.max(hs, hi)) break;
     }
     if (home) {
-      home.items.push(it);
-      home.reach = join(home.reach, it.box);
+      home.items.push(it.art ? { ...it, art: false } : it);
+      // Only lines widen a row's reach, so marks can't chain away from the text.
+      if (!it.art) home.reach = join(home.reach, it.box);
     } else rows.push({ seed: it.box, reach: it.box, items: [it] });
   }
 
   // Along each row, every glyph in order of where it starts (so a stray dot or comma lands
   // in its place, and two items sharing a row interleave correctly).
   const units: ReadingUnit[] = [];
-  let lines = 0;
+  let nLines = 0;
   for (const row of rows) {
-    const parts = row.items.flatMap((it) => it.parts.map((c) => ({ c, art: it.art })));
-    parts.sort((a, b) => a.c.box.u0 - b.c.box.u0);
-    if (!row.items[0].art) lines++;
-    for (const { c, art } of parts) units.push({ idx: c.idx, kind: art ? "art" : "glyph", h: height(c.box) });
+    if (row.items[0].art) {
+      units.push({ idx: row.items[0].parts.flatMap((c) => c.idx), kind: "art", h: height(row.seed) });
+      continue;
+    }
+    nLines++;
+    const parts = row.items.flatMap((it) => it.parts);
+    parts.sort((a, b) => a.box.u0 - b.box.u0);
+    for (const c of parts) units.push({ idx: c.idx, kind: "glyph", h: height(c.box) });
   }
-  return { units, lines };
+  return { units, lines: nLines };
 }
 
 /** Reading order as a point key along the line, for ordering strokes within a glyph. */
