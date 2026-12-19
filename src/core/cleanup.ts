@@ -44,7 +44,7 @@ function mergeIntervals(iv: Interval[]): Interval[] {
 }
 
 /** The part of a polyline between arclengths s0 and s1. */
-function slice(pts: Pt[], cum: number[], s0: number, s1: number): Pt[] {
+function slice(pts: Pt[], cum: Float64Array, s0: number, s1: number): Pt[] {
   const a = pointAt(pts, cum, s0);
   const b = pointAt(pts, cum, s1);
   const out = [a.pt];

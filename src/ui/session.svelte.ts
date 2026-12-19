@@ -88,7 +88,7 @@ export const DEFAULT_LAYOUT: LayoutSettings = {
   pageW: 210,
   pageH: 297,
   margin: 15,
-  fit: "original",
+  fit: "fit",
   scale: 1,
   rotate: 0,
   offsetX: 0,
@@ -109,7 +109,8 @@ export const DEFAULT_OPTIONS: Options = {
   simSpeed: 8,
   passes: 1,
   preset: "fineliner",
-  dedupe: true,
+  // Overlapping lines are drawn as designed unless asked otherwise.
+  dedupe: false,
   occlude: false,
   groupPens: {},
   sheets: { ...DEFAULT_SHEETS },
@@ -121,6 +122,14 @@ export const DEFAULT_OPTIONS: Options = {
   penWidth: 0.4,
   paperColor: "#f4f1e8",
 };
+
+/** One-time changes to saved settings when a default changes meaning. */
+function migrateOptions(o: Options): Options {
+  const v = loadJSON("idraw.settingsVersion", 1);
+  if (v < 2) o.dedupe = false; // version 2: keep overlapping lines by default
+  saveJSON("idraw.settingsVersion", 2);
+  return o;
+}
 
 export interface Checkpoint {
   key: string;
@@ -143,7 +152,7 @@ export class Session {
   layout = $state<LayoutSettings>(loadJSON("idraw.layout", DEFAULT_LAYOUT));
   motion = $state<MotionSettings>(loadJSON("idraw.motion", DEFAULT_MOTION));
   machine = $state<MachineConfig>(loadJSON("idraw.machine", DEFAULT_MACHINE));
-  opts = $state<Options>(loadJSON("idraw.options", DEFAULT_OPTIONS));
+  opts = $state<Options>(migrateOptions(loadJSON("idraw.options", DEFAULT_OPTIONS)));
 
   // ---- document ----
   doc = $state.raw<{ name: string; text: string } | null>(null);

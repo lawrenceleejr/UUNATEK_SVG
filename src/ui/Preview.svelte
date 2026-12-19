@@ -27,11 +27,13 @@
     nibWidth?: (k: number) => number;
     /** Content centred on the paper (e.g. the empty-state prompt). */
     children?: Snippet;
+    /** Preview options, shown next to the zoom controls. */
+    tools?: Snippet;
   }
 
   let {
     job, paper, margin, travel, progress, pen, penDown, showTravel,
-    paperColor = "#f4f1e8", inkPreview = false, nibWidth = () => 0.4, children,
+    paperColor = "#f4f1e8", inkPreview = false, nibWidth = () => 0.4, children, tools,
   }: Props = $props();
   let paperCenter = $state({ x: 0, y: 0 });
 
@@ -399,7 +401,8 @@
   {#if children}
     <div class="center" style="left:{paperCenter.x}px;top:{paperCenter.y}px">{@render children()}</div>
   {/if}
-  <div class="zoom" role="group" aria-label="Zoom">
+  <div class="zoom" role="group" aria-label="View">
+    {#if tools}<span class="tools">{@render tools()}</span>{/if}
     <button class="link" title="Zoom out (−)" aria-label="Zoom out" onclick={() => zoomBy(1 / 1.5)} ondblclick={(e) => e.stopPropagation()}>−</button>
     <button class="link mono" title="Fit to window (0, or double-click the preview)" onclick={fit} ondblclick={(e) => e.stopPropagation()}>{Math.round(zoom.k * 100)}%</button>
     <button class="link" title="Zoom in (+)" aria-label="Zoom in" onclick={() => zoomBy(1.5)} ondblclick={(e) => e.stopPropagation()}>+</button>
@@ -440,6 +443,20 @@
   .preview:hover .zoom,
   .zoomed .zoom {
     opacity: 1;
+  }
+  .tools {
+    display: inline-flex;
+    gap: 0.9em;
+    margin-right: 1.2em;
+  }
+  .tools :global(label) {
+    display: inline-flex;
+    gap: 0.35em;
+    align-items: baseline;
+    cursor: pointer;
+  }
+  .tools :global(label:hover) {
+    color: var(--text);
   }
   .zoom button {
     min-width: 1.6em;
