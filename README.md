@@ -13,8 +13,11 @@ preview it, and press Plot.
   (in a certificate, say) and writes them line by line, the way a hand would.
 - **Scrub the timeline** to see the drawing at any moment. Then *Plot from here* to redo
   part of a drawing, or *Move pen here* to check alignment on the paper.
-- **Pause and resume.** Use the Pause button or the plotter's own button. Progress is saved
-  continuously, so you can resume after a USB unplug or a browser reload.
+- **Pause and resume.** Press Space, the Pause button or the plotter's own button. Progress
+  is saved continuously, so you can resume after a USB unplug or a browser reload. If you
+  open something else in the meantime, *Go back to it* restores the drawing and its settings.
+- **Finish time** while plotting, corrected by the plotter's real pace, and progress in the
+  browser tab's title.
 - **Pen & speed:** drawing and travel speed, pen pressure, lift height, ink-settle pause,
   multiple passes, and presets (fine liner, gel, marker, brush pen, fast draft).
 - **Multiple pens, each with its own settings:** strokes are grouped by Inkscape layer or
@@ -75,6 +78,7 @@ Everything runs in the page, written in TypeScript:
 | `src/core/svg/` | SVG import: transforms, units, `viewBox`, `<use>`, CSS classes, Inkscape layers. Curves are flattened to 0.02 mm. |
 | `src/core/layout.ts` | Paper size, placement, scale, rotation and clipping. |
 | `src/core/optimize.ts` | Stroke ordering: nearest neighbour with reversal, sweeps, reading order, passes. |
+| `src/core/eta.ts` | Finish time from the plan and the measured pace. |
 | `src/core/reading.ts` | Finds glyphs, lines of text and rows, for reading-order plotting. |
 | `src/core/cleanup.ts` | Removal of overlapping lines, and of lines hidden under filled shapes. |
 | `src/core/sheets.ts` | Editions, tiling, alignment marks and a small single-stroke numbering font. |

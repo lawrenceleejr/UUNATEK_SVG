@@ -439,6 +439,7 @@ export class Session {
     this.sheetIndex = 0;
     this.playhead = 0;
     this.plotProgress = { stroke: 0, s: 0 };
+    this.run = { state: "idle", message: "" };
     await idbSet("doc", { name, text });
   }
 

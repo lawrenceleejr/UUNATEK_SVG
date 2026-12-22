@@ -241,6 +241,9 @@
     color: var(--muted);
     font-size: var(--f-2);
   }
+  .hint .link {
+    font-size: inherit;
+  }
   .note {
     color: var(--accent);
   }

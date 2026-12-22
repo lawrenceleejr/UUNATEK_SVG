@@ -85,9 +85,10 @@
     const maxX = Math.max(over ? travel.w : 0, paper.x + paper.w);
     const maxY = Math.max(over ? travel.h : 0, paper.y + paper.h);
     const pad = 24;
-    const fs = Math.min((size.w - 2 * pad) / (maxX - minX), (size.h - 2 * pad) / (maxY - minY));
+    const foot = 40; // room for the view controls under the paper
+    const fs = Math.min((size.w - 2 * pad) / (maxX - minX), (size.h - pad - foot) / (maxY - minY));
     const fox = (size.w - (maxX - minX) * fs) / 2 - minX * fs;
-    const foy = (size.h - (maxY - minY) * fs) / 2 - minY * fs;
+    const foy = (size.h + pad - foot - (maxY - minY) * fs) / 2 - minY * fs;
     const { k, tx, ty } = zoom;
     view = { s: fs * k, ox: fox * k + tx, oy: foy * k + ty };
     const s = view.s;

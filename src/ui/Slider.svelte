@@ -85,7 +85,8 @@
     font-size: var(--f-2);
     margin-top: 0.1rem;
   }
-  .disabled {
+  .disabled,
+  :global(fieldset:disabled) .slider {
     opacity: 0.45;
   }
 </style>
