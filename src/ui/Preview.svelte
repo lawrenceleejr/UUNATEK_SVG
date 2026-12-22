@@ -45,7 +45,7 @@
   let base: HTMLCanvasElement | null = null;
   let ink: HTMLCanvasElement | null = null;
   let inkDone = { stroke: 0, s: 0 };
-  let inkJob: Job | null = null;
+  let inkLines: Job["strokes"] | undefined;
   /** What is on screen: mm → CSS px. */
   let view = { s: 1, ox: 0, oy: 0 };
   /** The view the offscreen layers were drawn at (they are scaled while a zoom settles). */
@@ -218,11 +218,11 @@
   function resetInk() {
     ink = mk();
     inkDone = { stroke: 0, s: 0 };
-    inkJob = job;
+    inkLines = job?.strokes;
   }
 
   function updateInk() {
-    if (!ink || inkJob !== job) resetInk();
+    if (!ink || inkLines !== job?.strokes) resetInk();
     if (!job) return;
     const behind = progress.stroke < inkDone.stroke || (progress.stroke === inkDone.stroke && progress.s < inkDone.s - 1e-9);
     if (behind) resetInk();
@@ -267,9 +267,12 @@
     }
   }
 
+  /** Changing speed or pressure re-times the job but keeps the same lines: nothing to redraw. */
+  const lines = $derived(job?.strokes);
+
   // Rebuild static layer when geometry/view changes.
   $effect(() => {
-    void [job, paper.x, paper.y, paper.w, paper.h, margin, travel.w, travel.h, showTravel, size.w, size.h, size.dpr, paperColor, inkPreview, nibWidth];
+    void [lines, paper.x, paper.y, paper.w, paper.h, margin, travel.w, travel.h, showTravel, size.w, size.h, size.dpr, paperColor, inkPreview, inkPreview && nibWidth];
     untrack(() => {
       computeView();
       buildBase();

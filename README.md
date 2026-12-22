@@ -54,18 +54,18 @@ preview it, and press Plot.
    standard USB serial device, so macOS needs no driver.
 3. Click **Connect USB** and choose the plotter. Next time it reconnects automatically
    when plugged in.
-4. Under **Setup → Move the pen & set home**, press *Release motors*, slide the carriage to
+4. Under **Plotter → Move the pen & set home**, press *Release motors*, slide the carriage to
    the top-left corner, then press *Set home here*.
-5. Drop an SVG on the page, adjust **Pen & speed** and **Page**, and press **Plot**.
+5. Drop an SVG on the page, adjust **Paper** and **Pen**, and press **Plot**.
 
 ### First-time checks
 
-- **Direction:** under *Setup → Machine & direction check*, jog → 10 mm. The pen should move
+- **Direction:** under *Plotter → Machine & directions*, jog → 10 mm. The pen should move
   right, and ↓ should move it toward you. If not, toggle *Invert X/Y* or *Swap motors*.
-- **Pen pressure:** use *Test pen down / up* while adjusting *Pen pressure* and
+- **Pen pressure:** use *Test pen down / up* while adjusting *Pressure* and
   *Lift height*.
-- **Plotter not in the port list:** click *Show all serial ports*. If it still doesn't
-  appear, check System Information → USB. A CH340-based board would need the
+- **Plotter not in the port list:** close the list and click *show every USB port*. If it still
+  doesn't appear, check System Information → USB. A CH340-based board would need the
   [WCH driver](https://www.wch-ic.com/downloads/CH34XSER_MAC_ZIP.html). macOS asks you to
   approve it in System Settings → Privacy & Security.
 
