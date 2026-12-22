@@ -1,10 +1,15 @@
 <script lang="ts">
   /** First-run setup: pen height, home, motor directions, scale. */
+  import { onMount } from "svelte";
   import type { Dir } from "../core/machine";
   import type { Session } from "./session.svelte";
   import Slider from "./Slider.svelte";
 
   let { S }: { S: Session } = $props();
+
+  // A native modal dialog: Escape closes it and focus stays inside.
+  let dialog: HTMLDialogElement;
+  onMount(() => dialog.showModal());
 
   const STEPS = ["Pen", "Home", "Directions", "Scale", "Done"];
   let step = $state(0);
@@ -94,8 +99,7 @@
   ];
 </script>
 
-<div class="backdrop" role="presentation">
-  <div class="wizard" role="dialog" aria-modal="true" aria-labelledby="wz-title">
+<dialog class="wizard" bind:this={dialog} aria-labelledby="wz-title" onclose={() => (S.wizardOpen = false)}>
     <header>
       <h2 id="wz-title">Set up your iDraw</h2>
       <ol class="steps">
@@ -104,7 +108,15 @@
     </header>
 
     {#if !connected}
-      <p>Connect the plotter first (Connect USB), or use Simulate to try the wizard.</p>
+      <p>First plug the plotter in, switch it on and connect to it. Or rehearse the setup with a simulated plotter.</p>
+      <div class="row">
+        {#if S.serialSupported}<button class="primary" disabled={S.conn.state === "connecting"} onclick={() => S.choosePort(false)}>Connect USB</button>{/if}
+        <button disabled={S.conn.state === "connecting"} onclick={() => S.connectSim()}>Simulate</button>
+      </div>
+      {#if S.portMissing}
+        <p class="hint">Not in the list? Check the cable and the power switch, or <button class="link" onclick={() => S.choosePort(true)}>show every USB port</button>.</p>
+      {/if}
+      {#if S.conn.error}<p class="note">{S.conn.error}</p>{/if}
     {:else if step === 0}
       <p>Put a pen in the holder. Adjust until the pen <em>just</em> touches the paper when down, and clears it when up.</p>
       <Slider label="Pen pressure" bind:value={() => S.pressure, (v) => (S.pressure = v)} min={0} max={100} unit="%" />
@@ -113,7 +125,7 @@
         <button disabled={busy} onclick={() => act(() => S.testPen(false))}>Test pen down</button>
         <button disabled={busy} onclick={() => act(() => S.testPen(true))}>Test pen up</button>
       </div>
-      <p class="hint">If “down” lifts the pen and “up” lowers it, swap the two servo pulse values under Setup → Machine afterwards.</p>
+      <p class="hint">If “down” lifts the pen and “up” lowers it, swap the two servo pulse values under Plotter → Machine &amp; directions afterwards.</p>
     {:else if step === 1}
       <p>
         Home is the corner the pen starts from. Press <em>Release motors</em>, slide the carriage by hand to the
@@ -158,7 +170,7 @@
       {/if}
     {:else}
       <p>All set. Drop an SVG on the page and press <em>Plot</em>.</p>
-      <p class="hint">You can run this again from Setup → Run setup wizard.</p>
+      <p class="hint">You can run this again from Plotter → Setup wizard.</p>
     {/if}
 
     {#if note}<p class="note">{note}</p>{/if}
@@ -177,20 +189,15 @@
         {/if}
       </span>
     </footer>
-  </div>
-</div>
+</dialog>
 
 <style>
-  .backdrop {
-    position: fixed;
-    inset: 0;
+  .wizard::backdrop {
     background: rgba(10, 10, 9, 0.72);
-    display: grid;
-    place-items: center;
-    z-index: 10;
   }
   .wizard {
     width: min(34rem, calc(100vw - 2rem));
+    color: var(--text);
     background: var(--panel);
     border: 1px solid var(--line);
     border-radius: 4px;

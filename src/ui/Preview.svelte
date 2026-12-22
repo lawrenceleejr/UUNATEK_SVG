@@ -52,7 +52,7 @@
   let rv = { s: 1, ox: 0, oy: 0 };
   /** Zoom on top of the fitted view, in screen space: screen = k · fitted + t. */
   let zoom = $state({ k: 1, tx: 0, ty: 0 });
-  const ZMIN = 0.5;
+  const ZMIN = 0.25;
   const ZMAX = 60;
 
   /** Lines still to plot: the pen's own colour, faded, so multi-pen pieces read correctly. */
@@ -77,10 +77,13 @@
   }
 
   function computeView() {
-    const minX = Math.min(0, paper.x, 0);
-    const minY = Math.min(0, paper.y, 0);
-    const maxX = Math.max(travel.w, paper.x + paper.w);
-    const maxY = Math.max(travel.h, paper.y + paper.h);
+    // Frame the paper (and home). The plotter's whole reach is one zoom-out away, and is
+    // framed too when the paper sticks out of it.
+    const over = paper.x + paper.w > travel.w + 0.01 || paper.y + paper.h > travel.h + 0.01;
+    const minX = Math.min(0, paper.x);
+    const minY = Math.min(0, paper.y);
+    const maxX = Math.max(over ? travel.w : 0, paper.x + paper.w);
+    const maxY = Math.max(over ? travel.h : 0, paper.y + paper.h);
     const pad = 24;
     const fs = Math.min((size.w - 2 * pad) / (maxX - minX), (size.h - 2 * pad) / (maxY - minY));
     const fox = (size.w - (maxX - minX) * fs) / 2 - minX * fs;

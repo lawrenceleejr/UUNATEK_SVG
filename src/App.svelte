@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { PAGE_SIZES } from "./core/layout";
+  import { matchPage, PAGE_SIZES } from "./core/layout";
   import { DEFAULT_MACHINE, DEFAULT_MOTION } from "./core/machine";
   import Num from "./ui/Num.svelte";
   import Preview from "./ui/Preview.svelte";
@@ -78,15 +78,47 @@
     if (j && S.playhead > j.duration && !S.locked) S.playhead = j.duration;
   });
 
+  /** A passing remark over the preview, e.g. why a dropped file didn't open. */
+  let remark = $state("");
+  let remarkTimer: ReturnType<typeof setTimeout> | undefined;
+  function say(text: string) {
+    remark = text;
+    clearTimeout(remarkTimer);
+    remarkTimer = setTimeout(() => (remark = ""), 6000);
+  }
+
   async function openFile(f: File | undefined | null) {
     if (!f) return;
+    if (S.locked) return say("Finish or stop this plot before opening another drawing.");
+    remark = "";
     await S.openText(f.name, await f.text());
+  }
+
+  function onPick(e: Event) {
+    const input = e.target as HTMLInputElement;
+    void openFile(input.files?.[0]);
+    // Otherwise picking the same file again, after editing it, does nothing.
+    input.value = "";
+  }
+
+  /** Space pauses a running plot from anywhere on the page. */
+  function onKey(e: KeyboardEvent) {
+    if (e.key !== " " || e.repeat || S.run.state !== "plotting") return;
+    if ((e.target as Element).closest?.("input:not([type=range]), select, button, summary, dialog")) return;
+    e.preventDefault();
+    S.pause();
+  }
+
+  /** Closing the page mid-plot would strand the pen on the paper. */
+  function onLeave(e: BeforeUnloadEvent) {
+    if (S.plotting) e.preventDefault();
   }
 
   function onDrop(e: DragEvent) {
     e.preventDefault();
     dragOver = false;
     const f = [...(e.dataTransfer?.files ?? [])].find((x) => /\.svg$/i.test(x.name) || x.type === "image/svg+xml");
+    if (!f && e.dataTransfer?.files.length) return say("That isn't an SVG file.");
     void openFile(f);
   }
 
@@ -107,8 +139,21 @@
   const connected = $derived(S.conn.state === "ready");
   const canPlot = $derived(!!S.job && connected && !S.locked && !S.machineBusy && S.job.strokes.length > 0);
   const resumable = $derived(
-    !!S.checkpoint && !S.plotting && (S.run.state === "paused" || S.run.state === "error" || S.checkpoint.key === S.planKey),
+    !!S.checkpoint && !S.plotting && (S.run.state === "paused" || S.checkpoint.key === S.planKey),
   );
+  /** An unfinished plot that the drawing or settings on screen no longer match. */
+  const unfinished = $derived(!!S.checkpoint && !!S.checkpointDoc && !S.locked && S.checkpoint.key !== S.planKey ? S.checkpoint : null);
+  /** Why Plot can't be pressed, when the reason isn't the connection. */
+  const nothing = $derived(
+    !S.job || S.job.strokes.length > 0 || !drawing?.strokes.length
+      ? ""
+      : S.groups.length > 1 && S.groups.every((g) => S.opts.disabledGroups.includes(g.key))
+        ? "Every pen is unticked, so there is nothing to plot."
+        : "Nothing falls on this sheet.",
+  );
+  const fmtClock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  /** Until its fonts arrive a drawing's lines are not the ones that were being plotted. */
+  const fontsPending = $derived(!!drawing?.text.missingFonts.length);
   const fromHere = $derived(!!S.job && S.playhead > 0 && S.playhead < S.job.duration - 1e-6);
   const outOfTravel = $derived(
     S.layout.offsetX + S.layout.pageW > S.machine.travelX + 0.01 || S.layout.offsetY + S.layout.pageH > S.machine.travelY + 0.01,
@@ -121,9 +166,26 @@
     const h = turned ? drawing.widthMm : drawing.heightMm;
     return w > h * 1.05 !== S.layout.pageW > S.layout.pageH * 1.05 && Math.abs(w - h) > 0.05 * Math.max(w, h);
   });
+  /** The standard paper this drawing was made for, when a different one is chosen. */
+  const madeFor = $derived.by(() => {
+    if (!drawing || S.opts.sheets.mode === "tiles") return null;
+    const turned = S.layout.rotate === 90 || S.layout.rotate === 270;
+    const m = turned ? matchPage(drawing.heightMm, drawing.widthMm) : matchPage(drawing.widthMm, drawing.heightMm);
+    return m && m.name !== S.opts.pageName ? m : null;
+  });
+  function useMadeFor() {
+    if (!madeFor) return;
+    const { name, landscape } = madeFor;
+    S.setLandscape(landscape);
+    S.setPage(name);
+  }
   /** The one thing to do next; only its button is emphasised. */
   const next = $derived(!S.doc ? "open" : !connected ? "connect" : !S.setupDone && S.conn.kind === "webserial" ? "setup" : "plot");
   const pctDone = $derived(job && job.duration > 0 ? Math.round((S.playhead / job.duration) * 100) : 0);
+  // Progress in the tab's title, for when another tab is in front.
+  $effect(() => {
+    document.title = S.run.state === "penchange" ? "Change pen · iDraw Studio" : S.locked ? `${pctDone}% · ${S.doc?.name ?? ""}` : "iDraw Studio";
+  });
   const presetMatches = (name: string) => {
     const p = PRESETS[name];
     return (
@@ -142,6 +204,8 @@
     if (!e.relatedTarget) dragOver = false;
   }}
   ondrop={onDrop}
+  onkeydown={onKey}
+  onbeforeunload={onLeave}
 />
 
 {#if S.wizardOpen}<Wizard {S} />{/if}
@@ -181,6 +245,12 @@
       {#if connected}<button class="link" disabled={S.plotting} onclick={() => S.disconnect()}>Disconnect</button>{/if}
     </div>
     {#if S.conn.error}<p class="conn-error">{S.conn.error}</p>{/if}
+    {#if S.portMissing && !connected && !S.wizardOpen}
+      <p class="conn-error quiet">
+        Plotter not in the list? Check the cable and the power switch, or
+        <button class="link" onclick={() => S.choosePort(true)}>show every USB port</button>.
+      </p>
+    {/if}
   </header>
 
   <section class="stage">
@@ -214,9 +284,17 @@
     {#if S.imported.error}
       <p class="stage-error accent">{S.imported.error}</p>
     {/if}
+    {#if remark}<p class="stage-error accent" role="status">{remark}</p>{/if}
   </section>
 
   <aside>
+    {#if S.locked}
+      <p class="note muted lockednote">
+        {S.run.state === "paused"
+          ? "Paused. You can change pen, pressure and speed; the drawing and paper stay as they are until you resume or stop."
+          : "Settings are locked while plotting. Pause to change pen, pressure or speed."}
+      </p>
+    {/if}
     <!-- 1 · Drawing -->
     <section>
       <h2 style="margin-top:0.25rem">Drawing</h2>
@@ -232,7 +310,7 @@
         <button disabled={S.locked} onclick={() => fileInput.click()}>{S.doc ? "Open another…" : "Open SVG…"}</button>
         {#if !S.doc}<button class="link small" disabled={S.locked} onclick={() => S.openText("sample.svg", sampleSvg())}>or try a sample</button>{/if}
       </div>
-      <input bind:this={fileInput} type="file" accept=".svg,image/svg+xml" hidden onchange={(e) => openFile((e.target as HTMLInputElement).files?.[0])} />
+      <input bind:this={fileInput} type="file" accept=".svg,image/svg+xml" hidden onchange={onPick} />
       {#each drawing?.warnings ?? [] as w}<p class="note accent">{w}</p>{/each}
       {#if job}
         {@const d = fmtLen(job.drawLen)}
@@ -253,7 +331,12 @@
           </div>
         </div>
       {/if}
-      {#if wrongWay && !(S.laidOut && S.laidOut.clipped > 0) && !S.locked && S.opts.sheets.mode !== "tiles"}
+      {#if madeFor && !S.locked}
+        <p class="note muted suggest">
+          The drawing is {madeFor.name}{madeFor.landscape ? " landscape" : ""}, the paper {S.opts.pageName}.
+          <button class="link small" onclick={useMadeFor}>Use {madeFor.name}</button>
+        </p>
+      {:else if wrongWay && !(S.laidOut && S.laidOut.clipped > 0) && !S.locked && S.opts.sheets.mode !== "tiles"}
         <p class="note muted suggest">
           The drawing is {S.opts.landscape ? "upright" : "wide"}, the paper {S.opts.landscape ? "wide" : "upright"}.
           <button class="link small" onclick={() => S.setLandscape(!S.opts.landscape)}>Turn the paper</button>
@@ -376,7 +459,6 @@
     <!-- 3 · Pen -->
     <section>
       <h2>Pen</h2>
-      {#if S.run.state === "paused"}<p class="note muted">Paused: pen changes apply when you resume.</p>{/if}
       <fieldset disabled={S.plotting}>
         <div class="chips" role="group" aria-label="Pen presets">
           {#each Object.entries(PRESETS) as [key, p]}
@@ -631,17 +713,20 @@
         <button class="primary" onclick={() => S.continueAfterPenChange(true)}>Continue</button>
         <button onclick={() => S.continueAfterPenChange(false)}>Stop here</button>
       {:else if S.plotting}
-        <button class="primary" disabled={S.run.state === "pausing"} onclick={() => S.pause()}>Pause</button>
-        <span class="msg muted">
-          {S.run.state === "pausing" ? "Pausing…" : "Plotting · the plotter's button also pauses"}{#if S.awake} · keeping the screen awake{/if}
-        </span>
+        <button class="primary" disabled={S.run.state === "pausing"} title="Space, or the button on the plotter" onclick={() => S.pause()}>Pause</button>
+        {#if S.run.state === "pausing"}
+          <span class="msg muted">Pausing…</span>
+        {:else}
+          {#if S.finishAt}<span class="msg">done about {fmtClock(S.finishAt)}</span>{/if}
+          <span class="msg muted">Space or the plotter's button pauses{#if S.awake} · keeping the screen awake{/if}</span>
+        {/if}
       {:else}
         {#if resumable}
-          <button class="primary" disabled={!connected || S.machineBusy} onclick={() => S.resume(true)}>
+          <button class="primary" disabled={!connected || S.machineBusy || fontsPending} onclick={() => S.resume(true)}>
             Resume{S.checkpoint ? ` at ${fmtTime(S.checkpointTime())}` : ""}
           </button>
           {#if S.run.state !== "paused"}
-            <button disabled={!connected || S.machineBusy} onclick={() => S.resume(false)} title="Use this if the carriage was moved back to home by hand">
+            <button disabled={!connected || S.machineBusy || fontsPending} onclick={() => S.resume(false)} title="Use this if the carriage was moved back to home by hand">
               Resume from home
             </button>
           {/if}
@@ -655,11 +740,21 @@
           <button disabled={!connected || !S.job || S.machineBusy} onclick={() => S.moveToPlayhead()} title="Pen-up move to the playhead position">
             Move pen here
           </button>
+          {#if fromHere}<button class="link small" onclick={() => S.scrub(0)}>back to the start</button>{/if}
         {/if}
         {#if S.run.message}<span class="msg {S.run.state === 'error' ? 'accent' : 'muted'}">{S.run.message}</span>{/if}
-        {#if !connected && S.doc}<span class="msg muted">Connect the plotter, or Simulate, to plot.</span>{/if}
+        {#if nothing}<span class="msg accent">{nothing}</span>
+        {:else if !connected && S.doc}<span class="msg muted">Connect the plotter, or Simulate, to plot.</span>{/if}
       {/if}
     </div>
+    {#if unfinished}
+      <p class="unfinished muted">
+        Unfinished: <em>{unfinished.name}</em>{unfinished.done != null ? `, stopped at ${Math.round(unfinished.done * 100)}%` : ""}.
+        {unfinished.name === S.doc?.name ? "The settings have changed since." : ""}
+        <button class="link" title="Reopens the drawing with the settings it was plotted with" onclick={() => S.reopenCheckpoint()}>Go back to it</button>
+        <button class="link" title="Starting another plot also forgets it" onclick={() => S.discardCheckpoint()}>Forget it</button>
+      </p>
+    {/if}
   </footer>
 </div>
 
@@ -711,6 +806,25 @@
     text-align: right;
     color: var(--accent);
     font-size: var(--f-1);
+  }
+  .conn-error.quiet {
+    color: var(--muted);
+  }
+  .lockednote {
+    margin: 0 0 1rem;
+    padding-bottom: 0.7rem;
+    border-bottom: 1px solid var(--rule);
+  }
+  .unfinished {
+    margin: 0.6rem 0 0;
+    font-size: var(--f-1);
+  }
+  .unfinished em {
+    font-family: var(--serif);
+    color: var(--text);
+  }
+  .unfinished .link {
+    margin-left: 0.5em;
   }
   .dot {
     display: inline-block;
@@ -1030,7 +1144,7 @@
 
   @media (max-width: 860px) {
     .app {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
       grid-template-rows: auto 62vh auto auto;
       grid-template-areas: "head" "stage" "foot" "side";
       height: auto;
@@ -1042,6 +1156,9 @@
     }
     header {
       padding-right: 0;
+    }
+    .conn {
+      flex-wrap: wrap;
     }
   }
 </style>

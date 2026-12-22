@@ -37,6 +37,16 @@ export const PAGE_SIZES: Record<string, [number, number]> = {
   "Tabloid / 11×17": [279.4, 431.8],
 };
 
+/** The standard paper a drawing of this size was made for, if any (within 1.5 mm). */
+export function matchPage(w: number, h: number): { name: string; landscape: boolean } | null {
+  const near = (a: number, b: number) => Math.abs(a - b) <= 1.5;
+  for (const [name, [pw, ph]] of Object.entries(PAGE_SIZES)) {
+    if (near(w, pw) && near(h, ph)) return { name, landscape: false };
+    if (near(w, ph) && near(h, pw)) return { name, landscape: true };
+  }
+  return null;
+}
+
 function mapStrokes(strokes: Stroke[], f: (p: Pt) => Pt): Stroke[] {
   return strokes.map((s) => ({ ...s, pts: s.pts.map(f) }));
 }

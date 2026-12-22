@@ -441,9 +441,11 @@ export function importSvg(text: string, opts: ImportOptions = {}): Drawing {
     return out;
   };
 
+  let images = 0;
   const walk = (el: El, m: Mat, inh: Style, layer: string, depth: number, useStack: Set<El>) => {
     if (depth > 64) return;
     const tag = nameOf(el);
+    if (tag === "image") images++;
     if (SKIP.has(tag)) return;
     const own = styleOf(el);
     if (own.display === "none") return;
@@ -520,6 +522,11 @@ export function importSvg(text: string, opts: ImportOptions = {}): Drawing {
     warnings.push(
       `${textSkipped} text element(s) were skipped. In Inkscape use Path → Object to Path, then re-open.`,
     );
+  if (images)
+    warnings.push(
+      `${images === 1 ? "A picture was" : `${images} pictures were`} skipped: a pen can only draw lines. In Inkscape, Path → Trace Bitmap turns a picture into lines.`,
+    );
+  if (!strokes.length && !textSkipped && !missingFonts.size) warnings.push("There are no lines to draw in this file.");
   return {
     strokes,
     widthMm,

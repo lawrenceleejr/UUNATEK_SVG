@@ -26,6 +26,7 @@ import { Plotter } from "../device/plotter";
 import { SimTransport } from "../device/sim";
 import type { Transport } from "../device/transport";
 import { KNOWN_USB_IDS, WebSerialTransport, webSerialSupported } from "../device/webserial";
+import { secondsLeft, type Pace } from "../core/eta";
 import { hash, idbDel, idbGet, idbSet, loadJSON, saveJSON } from "./storage";
 
 export interface Options {
@@ -142,6 +143,13 @@ export interface Checkpoint {
   motion: MotionSettings;
   opts: Options;
   sheetIndex?: number;
+  /** How far through the plot, 0–1. */
+  done?: number;
+}
+
+/** Paper people are likely to have: Letter in the US and Canada, A4 elsewhere. */
+function localPaper(): string {
+  return /-(US|CA)\b/i.test(navigator.language) ? "Letter" : "A4";
 }
 
 type RunState = "idle" | "plotting" | "pausing" | "paused" | "penchange" | "error";
@@ -153,6 +161,10 @@ export class Session {
   motion = $state<MotionSettings>(loadJSON("idraw.motion", DEFAULT_MOTION));
   machine = $state<MachineConfig>(loadJSON("idraw.machine", DEFAULT_MACHINE));
   opts = $state<Options>(migrateOptions(loadJSON("idraw.options", DEFAULT_OPTIONS)));
+
+  constructor() {
+    if (localStorage.getItem("idraw.layout") == null) this.setPage(localPaper());
+  }
 
   // ---- document ----
   doc = $state.raw<{ name: string; text: string } | null>(null);
@@ -243,10 +255,14 @@ export class Session {
     return layoutSheet(c.strokes, d.widthMm, d.heightMm, this.layout, this.opts.sheets, Math.min(this.sheetIndex, this.sheetCount - 1));
   });
 
-  job = $derived.by((): Job | null => {
+  /** Passes for each pen, as text, so other pen settings don't trigger re-ordering. */
+  private passKey = $derived(JSON.stringify(this.groups.map((g) => [g.key, this.groupPen(g.key).passes ?? this.opts.passes])));
+
+  /** The lines in drawing order. Kept apart from `job` so speed and pressure sliders stay quick. */
+  private ordered = $derived.by(() => {
     const L = this.laidOut;
     if (!L) return null;
-    const home = { x: 0, y: 0 };
+    const passes = new Map<string, number>(JSON.parse(this.passKey));
     const disabled = new Set(this.opts.disabledGroups);
     const groups = this.groups.map((g) => g.key).filter((k) => !disabled.has(k));
     // Numbering and alignment marks are drawn with the last pen.
@@ -256,8 +272,8 @@ export class Session {
       layer: this.groupBy === "layer" ? lastKey : e.layer,
       color: this.groupBy === "color" ? lastKey : e.color,
     }));
-    const ord = expandPasses(
-      orderStrokes([...L.strokes, ...extras], home, {
+    return expandPasses(
+      orderStrokes([...L.strokes, ...extras], { x: 0, y: 0 }, {
         reorder: this.opts.reorder && this.opts.order !== "svg",
         // Directions are relative to the design, so they turn with the layout's rotation.
         sweep: this.opts.order === "shortest" || this.opts.order === "svg" ? "none" : rotateSweep(this.opts.order, this.layout.rotate),
@@ -267,8 +283,14 @@ export class Session {
         groupBy: this.groupBy,
         groups,
       }),
-      (g) => this.groupPen(g).passes ?? this.opts.passes,
+      (g) => passes.get(g) ?? 1,
     );
+  });
+
+  job = $derived.by((): Job | null => {
+    const ord = this.ordered;
+    if (!ord) return null;
+    const home = { x: 0, y: 0 };
     const machine = $state.snapshot(this.machine);
     const motion = $state.snapshot(this.motion);
     return buildJob(ord, machine, motion, {
@@ -328,6 +350,11 @@ export class Session {
   /** Timeline position (seconds into `job`). */
   playhead = $state(0);
   checkpoint = $state.raw<Checkpoint | null>(null);
+  /** The drawing the checkpoint belongs to, so it can be reopened after another one. */
+  checkpointDoc = $state.raw<{ name: string; text: string } | null>(null);
+  private pace: Pace | null = null;
+  /** Wall-clock finish time of the running plot (ms), or null. */
+  finishAt = $state<number | null>(null);
   /** Job being plotted (frozen while running). */
   activeJob = $state.raw<Job | null>(null);
   machineBusy = $state(false);
@@ -369,13 +396,14 @@ export class Session {
     const d = await idbGet<{ name: string; text: string }>("doc");
     if (d) this.doc = d;
     const cp = await idbGet<Checkpoint>("checkpoint");
-    if (cp && d && cp.name === d.name) {
-      // Restore the settings the plot was planned with, so the plan is identical.
-      this.layout = { ...DEFAULT_LAYOUT, ...cp.layout };
-      this.motion = { ...DEFAULT_MOTION, ...cp.motion };
-      this.opts = { ...DEFAULT_OPTIONS, ...cp.opts };
-      this.sheetIndex = cp.sheetIndex ?? 0;
+    // Checkpoints saved by older versions don't carry their drawing.
+    const cd = (await idbGet<{ name: string; text: string }>("checkpointDoc")) ?? (cp && d && cp.name === d.name ? d : undefined);
+    if (cp && cd) {
       this.checkpoint = cp;
+      this.checkpointDoc = cd;
+      // Same drawing: also show the sheet it stopped on. Settings are remembered separately;
+      // if they no longer match the plot, the user is offered `reopenCheckpoint`.
+      if (d && d.text === cd.text) this.sheetIndex = cp.sheetIndex ?? 0;
     }
     if (this.serialSupported) {
       navigator.serial.addEventListener("connect", (e) => {
@@ -412,6 +440,21 @@ export class Session {
     this.playhead = 0;
     this.plotProgress = { stroke: 0, s: 0 };
     await idbSet("doc", { name, text });
+  }
+
+  /** Bring back the drawing and settings of an unfinished plot, so it can be resumed exactly. */
+  async reopenCheckpoint() {
+    const cp = this.checkpoint;
+    const d = this.checkpointDoc;
+    if (!cp || !d || this.locked) return;
+    this.doc = d;
+    this.layout = { ...DEFAULT_LAYOUT, ...cp.layout };
+    this.motion = { ...DEFAULT_MOTION, ...cp.motion };
+    this.opts = { ...DEFAULT_OPTIONS, ...cp.opts };
+    this.sheetIndex = cp.sheetIndex ?? 0;
+    this.playhead = 0;
+    this.run = { state: "idle", message: "" };
+    await idbSet("doc", d);
   }
 
   setPage(name: string) {
@@ -630,15 +673,22 @@ export class Session {
   }
 
   // ---------------------------------------------------------------- connection
+  /** The chooser was closed without picking a port: perhaps the plotter wasn't listed. */
+  portMissing = $state(false);
+
   async choosePort(showAll = false) {
     if (!this.serialSupported) return;
+    this.portMissing = false;
     try {
       const port = await navigator.serial.requestPort(
         showAll ? {} : { filters: KNOWN_USB_IDS.map(({ usbVendorId, usbProductId }) => (usbProductId == null ? { usbVendorId } : { usbVendorId, usbProductId })) },
       );
       await this.connectPort(port);
     } catch (e) {
-      if (e instanceof DOMException && e.name === "NotFoundError") return; // chooser cancelled
+      if (e instanceof DOMException && e.name === "NotFoundError") {
+        this.portMissing = true;
+        return;
+      }
       this.conn = { ...this.conn, state: "error", error: msg(e) };
     }
   }
@@ -653,6 +703,7 @@ export class Session {
 
   private async connect(t: Transport) {
     await this.disconnect();
+    this.portMissing = false;
     this.conn = { state: "connecting", label: t.label, firmware: "", error: "", kind: t.kind };
     try {
       await t.open();
@@ -773,6 +824,9 @@ export class Session {
     const t0 = timeAt(base, stroke, s);
     this.pauseRequested = false;
     this.run = { state: "plotting", message: "" };
+    this.checkpointDoc = this.doc;
+    if (this.doc) void idbSet("checkpointDoc", this.doc);
+    this.pace = { wall: Date.now(), t: t0, waited: 0, guess: this.conn.kind === "sim" ? 1 / this.opts.simSpeed : 1 };
     void this.keepAwake(true);
     if (this.opts.notify) void this.enableNotifications();
     this.plotProgress = { stroke, s };
@@ -795,6 +849,7 @@ export class Session {
         this.plotPenDown = c.down;
         this.playhead = Math.min(base.duration, t0 + c.t1);
         const now = Date.now();
+        if (this.pace) this.finishAt = now + secondsLeft(this.pace, now, this.playhead, base.duration) * 1000;
         if (now - this.lastSave > 1000) {
           this.lastSave = now;
           void this.saveCheckpoint(key, m, { x: c.x, y: c.y });
@@ -803,9 +858,11 @@ export class Session {
       onPenChange: (message) => {
         this.run = { state: "penchange", message };
         this.notify("Pen change", message);
+        const asked = Date.now();
         return new Promise<boolean>((resolve) => {
           this.penChangeResolve = (go) => {
             this.penChangeResolve = null;
+            if (this.pace) this.pace.waited += Date.now() - asked;
             this.run = { state: "plotting", message: "" };
             resolve(go);
           };
@@ -814,10 +871,10 @@ export class Session {
     });
 
     void this.keepAwake(false);
+    this.finishAt = null;
     if (result.status === "done") {
       this.plotPenDown = false;
-      this.checkpoint = null;
-      await idbDel("checkpoint");
+      await this.forgetCheckpoint();
       this.activeJob = null;
       const n = this.sheetCount;
       if (n > 1 && this.sheetIndex < n - 1) {
@@ -868,6 +925,7 @@ export class Session {
       motion: $state.snapshot(this.motion),
       opts: $state.snapshot(this.opts),
       sheetIndex: this.sheetIndex,
+      done: this.activeJob && this.activeJob.duration > 0 ? timeAt(this.activeJob, m.stroke, m.s) / this.activeJob.duration : 0,
     };
     this.checkpoint = cp;
     await idbSet("checkpoint", cp);
@@ -893,17 +951,21 @@ export class Session {
   /** Abandon the paused plot: lift the pen and go home. */
   async stop() {
     if (this.plotting) return;
-    this.checkpoint = null;
-    await idbDel("checkpoint");
+    await this.forgetCheckpoint();
     this.activeJob = null;
     this.run = { state: "idle", message: "" };
     this.plotProgress = { stroke: 0, s: 0 };
     if (this.plotter) await this.goHome();
   }
 
-  async discardCheckpoint() {
+  private async forgetCheckpoint() {
     this.checkpoint = null;
-    await idbDel("checkpoint");
+    this.checkpointDoc = null;
+    await Promise.all([idbDel("checkpoint"), idbDel("checkpointDoc")]);
+  }
+
+  async discardCheckpoint() {
+    await this.forgetCheckpoint();
     if (!this.plotting) {
       this.run = { state: "idle", message: "" };
       this.activeJob = null;
